@@ -19,9 +19,10 @@ import (
 	"pm/internal/pmdir"
 )
 
-// Install downloads rel into <FrankenDir>/<tag>, checking the asset's
+// Install downloads rel into <FrankenDir>/<id> (rel.ID, or rel.Tag when
+// it is empty), checking the asset's
 // published SHA-256 while it streams. Everything happens in a fresh
-// <FrankenDir>/.<tag>-* folder (one per call, so concurrent installs
+// <FrankenDir>/.<id>-* folder (one per call, so concurrent installs
 // don't clash) and is renamed into place only once verified, so an
 // interrupted or corrupt download never looks installed. The embedded
 // PHP version is cached next to the binary (see CachedPHPVersion).
@@ -30,26 +31,34 @@ import (
 // and ext/ folder, so it is extracted as is. The macOS asset is the bare
 // binary.
 //
-// Callers must stop any running server for the tag before reinstalling
-// it: an existing <tag> folder is replaced, and Windows locks a running
+// Callers must stop any running server for the build before reinstalling
+// it: an existing <id> folder is replaced, and Windows locks a running
 // frankenphp.exe.
 func Install(ctx context.Context, paths pmdir.Paths, rel Release, progress func(string)) (err error) {
-	if !validTag(rel.Tag) {
-		return fmt.Errorf("unexpected FrankenPHP release tag %q", rel.Tag)
+	id := rel.ID
+	if id == "" {
+		id = rel.Tag
+	}
+	if !validID(id) {
+		return fmt.Errorf("unexpected FrankenPHP build %q", id)
+	}
+	tag := rel.Tag // for messages
+	if tag == "" {
+		tag, _, _ = parseID(id)
 	}
 	want, ok := strings.CutPrefix(rel.Asset.Digest, "sha256:")
 	if !ok || want == "" {
-		return fmt.Errorf("FrankenPHP %s has no published SHA-256, so the download cannot be verified", rel.Tag)
+		return fmt.Errorf("FrankenPHP %s has no published SHA-256, so the download cannot be verified", id)
 	}
 	if progress == nil {
 		progress = func(string) {}
 	}
 
-	final := filepath.Join(paths.FrankenDir(), rel.Tag)
+	final := filepath.Join(paths.FrankenDir(), id)
 	if err := os.MkdirAll(paths.FrankenDir(), 0o755); err != nil {
 		return err
 	}
-	tmp, err := os.MkdirTemp(paths.FrankenDir(), "."+rel.Tag+"-*")
+	tmp, err := os.MkdirTemp(paths.FrankenDir(), "."+id+"-*")
 	if err != nil {
 		return err
 	}
@@ -63,10 +72,17 @@ func Install(ctx context.Context, paths pmdir.Paths, rel Release, progress func(
 		}
 	}()
 
+	var details []string
+	if rel.PHP != "" {
+		details = append(details, "PHP "+rel.PHP)
+	}
 	if rel.Asset.Size > 0 {
-		progress(fmt.Sprintf("Downloading FrankenPHP %s (%s)…", rel.Tag, humanBytes(rel.Asset.Size)))
+		details = append(details, humanBytes(rel.Asset.Size))
+	}
+	if len(details) > 0 {
+		progress(fmt.Sprintf("Downloading FrankenPHP %s (%s)…", tag, strings.Join(details, ", ")))
 	} else {
-		progress(fmt.Sprintf("Downloading FrankenPHP %s…", rel.Tag))
+		progress(fmt.Sprintf("Downloading FrankenPHP %s…", tag))
 	}
 
 	isZip := strings.HasSuffix(strings.ToLower(rel.Asset.Name), ".zip")
@@ -78,9 +94,9 @@ func Install(ctx context.Context, paths pmdir.Paths, rel Release, progress func(
 		return err
 	}
 	if isZip {
-		progress("Unpacking FrankenPHP " + rel.Tag + "…")
+		progress("Unpacking FrankenPHP " + tag + "…")
 		if err := archive.ExtractZip(dest, tmp); err != nil {
-			return fmt.Errorf("unpacking FrankenPHP %s: %w", rel.Tag, err)
+			return fmt.Errorf("unpacking FrankenPHP %s: %w", tag, err)
 		}
 		if err := os.Remove(dest); err != nil {
 			return err
@@ -88,7 +104,7 @@ func Install(ctx context.Context, paths pmdir.Paths, rel Release, progress func(
 	}
 	bin := filepath.Join(tmp, pmdir.ExeName("frankenphp"))
 	if st, serr := os.Stat(bin); serr != nil || st.IsDir() {
-		return fmt.Errorf("the FrankenPHP %s download does not contain %s", rel.Tag, pmdir.ExeName("frankenphp"))
+		return fmt.Errorf("the FrankenPHP %s download does not contain %s", tag, pmdir.ExeName("frankenphp"))
 	}
 	if err := os.Chmod(bin, 0o755); err != nil {
 		return err
@@ -136,29 +152,30 @@ func download(ctx context.Context, url, dest, wantSum string) error {
 	return nil
 }
 
-// Installed lists the installed release tags, newest first.
+// Installed lists the installed build ids (see BuildID), newest tag
+// first and, within a tag, the higher PHP first.
 func Installed(paths pmdir.Paths) []string {
 	entries, err := os.ReadDir(paths.FrankenDir())
 	if err != nil {
 		return nil
 	}
-	var tags []string
+	var ids []string
 	for _, e := range entries {
-		if !e.IsDir() || !validTag(e.Name()) {
+		if !e.IsDir() || !validID(e.Name()) {
 			continue
 		}
 		if st, err := os.Stat(Binary(paths, e.Name())); err != nil || st.IsDir() {
 			continue
 		}
-		tags = append(tags, e.Name())
+		ids = append(ids, e.Name())
 	}
-	sort.Slice(tags, func(i, j int) bool { return newerTag(tags[i], tags[j]) })
-	return tags
+	sort.Slice(ids, func(i, j int) bool { return newerID(ids[i], ids[j]) })
+	return ids
 }
 
-// Binary is the path of the frankenphp executable of an installed tag.
-func Binary(paths pmdir.Paths, tag string) string {
-	return filepath.Join(paths.FrankenDir(), tag, pmdir.ExeName("frankenphp"))
+// Binary is the path of the frankenphp executable of an installed build.
+func Binary(paths pmdir.Paths, id string) string {
+	return filepath.Join(paths.FrankenDir(), id, pmdir.ExeName("frankenphp"))
 }
 
 // phpVersionRe finds "PHP 8.6.0" in `frankenphp -v`'s line:
@@ -188,21 +205,21 @@ func PHPVersion(bin string) (string, error) {
 	return string(m[1]), nil
 }
 
-// phpVersionFile caches PHPVersion in a tag's folder.
+// phpVersionFile caches PHPVersion in a build's folder.
 const phpVersionFile = "php-version"
 
-// CachedPHPVersion is the PHP an installed tag embeds, read from the
+// CachedPHPVersion is the PHP an installed build embeds, read from the
 // php-version file Install writes. Without one (an older install) it
 // runs the binary once and writes the file.
-func CachedPHPVersion(paths pmdir.Paths, tag string) (string, error) {
-	if !validTag(tag) {
-		return "", fmt.Errorf("unexpected FrankenPHP release tag %q", tag)
+func CachedPHPVersion(paths pmdir.Paths, id string) (string, error) {
+	if !validID(id) {
+		return "", fmt.Errorf("unexpected FrankenPHP build %q", id)
 	}
-	cache := filepath.Join(paths.FrankenDir(), tag, phpVersionFile)
+	cache := filepath.Join(paths.FrankenDir(), id, phpVersionFile)
 	if v := readString(cache); v != "" {
 		return v, nil
 	}
-	v, err := PHPVersion(Binary(paths, tag))
+	v, err := PHPVersion(Binary(paths, id))
 	if err != nil {
 		return "", err
 	}
@@ -210,13 +227,13 @@ func CachedPHPVersion(paths pmdir.Paths, tag string) (string, error) {
 	return v, nil
 }
 
-// Remove deletes an installed tag's folder. Callers make sure no server
+// Remove deletes an installed build's folder. Callers make sure no server
 // runs it.
-func Remove(paths pmdir.Paths, tag string) error {
-	if !validTag(tag) {
-		return fmt.Errorf("unexpected FrankenPHP release tag %q", tag)
+func Remove(paths pmdir.Paths, id string) error {
+	if !validID(id) {
+		return fmt.Errorf("unexpected FrankenPHP build %q", id)
 	}
-	return os.RemoveAll(filepath.Join(paths.FrankenDir(), tag))
+	return os.RemoveAll(filepath.Join(paths.FrankenDir(), id))
 }
 
 func withoutPHPIni(env []string) []string {

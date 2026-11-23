@@ -29,8 +29,14 @@ type Asset struct {
 }
 
 // Release is a FrankenPHP release and the one asset this platform uses.
+//
+// ID names the install folder: the tag for an official release ("v1.14.0")
+// or the tag plus PHP version for a per-PHP build ("v1.14.0-php8.4.27").
+// Latest leaves ID and PHP empty, and Install then falls back to the Tag.
 type Release struct {
 	Tag   string // "v1.14.0"
+	ID    string // install folder name, see BuildID
+	PHP   string // "8.4.27"; empty for an official release
 	Asset Asset
 }
 
@@ -73,22 +79,9 @@ func latest(ctx context.Context, goos, goarch string) (Release, error) {
 	if err != nil {
 		return Release{}, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ReleasesAPI, nil)
+	list, err := fetchReleases(ctx, ReleasesAPI)
 	if err != nil {
 		return Release{}, err
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return Release{}, fmt.Errorf("checking for FrankenPHP releases: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return Release{}, fmt.Errorf("checking for FrankenPHP releases: HTTP %s", resp.Status)
-	}
-	var list []ghRelease
-	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
-		return Release{}, fmt.Errorf("reading the FrankenPHP releases: %w", err)
 	}
 	// GitHub orders by creation date, so a patch release for an older
 	// line (v1.13.9 after v1.14.0) can come first: take the highest tag.
@@ -113,6 +106,28 @@ func latest(ctx context.Context, goos, goarch string) (Release, error) {
 	return best, nil
 }
 
+// fetchReleases reads a GitHub releases listing.
+func fetchReleases(ctx context.Context, api string) ([]ghRelease, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, api, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("checking for FrankenPHP releases: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("checking for FrankenPHP releases: HTTP %s", resp.Status)
+	}
+	var list []ghRelease
+	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
+		return nil, fmt.Errorf("reading the FrankenPHP releases: %w", err)
+	}
+	return list, nil
+}
+
 // newerTag reports whether tag a is a higher version than b (both valid).
 func newerTag(a, b string) bool {
 	va, _ := parseTag(a)
@@ -133,11 +148,17 @@ func validTag(tag string) bool {
 
 // parseTag splits "v1.14.0" into its numbers.
 func parseTag(tag string) ([3]int, bool) {
-	var v [3]int
-	if !strings.HasPrefix(tag, "v") {
-		return v, false
+	rest, ok := strings.CutPrefix(tag, "v")
+	if !ok {
+		return [3]int{}, false
 	}
-	parts := strings.Split(tag[1:], ".")
+	return parseDotted(rest)
+}
+
+// parseDotted splits "8.4.27" into its numbers.
+func parseDotted(s string) ([3]int, bool) {
+	var v [3]int
+	parts := strings.Split(s, ".")
 	if len(parts) != 3 {
 		return v, false
 	}
