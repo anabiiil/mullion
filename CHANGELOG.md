@@ -2,6 +2,28 @@
 
 All notable changes to Mullion. Versions follow [semantic versioning](https://semver.org).
 
+## Unreleased
+
+### Added
+
+- **FrankenPHP with the PHP version you choose (8.2–8.6).** The PHP
+  page has a FrankenPHP card: install a build per PHP version, update it
+  when a newer FrankenPHP or PHP patch is out, and uninstall builds no
+  site uses. Each site picks its build in Settings → Server
+  ("FrankenPHP · PHP 8.4"), or with `mullion server <site> frankenphp
+  --php 8.4`. A site switched without naming a version gets the build of
+  its own PHP version, never another one. From the terminal:
+  `mullion frankenphp list | install <version> | update [<version>] |
+  uninstall <build>`. The builds come from
+  [anabiiil/frankenphp-builds](https://github.com/anabiiil/frankenphp-builds),
+  made from the official FrankenPHP sources. Every download is checked
+  against its published SHA-256.
+- **Default server for new sites** in Settings → PHP sites (or
+  `mullion server --default frankenphp`). It applies to PHP sites you
+  link from then on, and existing sites keep their server. If
+  FrankenPHP can't be set up for a new site, the site is linked on
+  PHP-FPM and Mullion says why.
+
 ## 2.6.0 — 2026-11-22
 
 ### Added
