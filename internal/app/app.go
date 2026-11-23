@@ -34,8 +34,10 @@ type App struct {
 	Paths pmdir.Paths
 	State *config.State
 
-	// skipApply is set only by this package's own tests, never by New()
-	// or any production code path. Apply() reconciles the REAL machine —
+	// skipApply is set by this package's own tests, never by New(). The
+	// one production path that sets it is ApplyDefaultServer, briefly,
+	// because its caller applies right after (so it only saves). Apply()
+	// reconciles the REAL machine —
 	// the system hosts file and the global Caddy admin API — regardless
 	// of Paths.Home, so a test that points Paths at a sandbox directory
 	// must still route through applyIfEnabled() instead of calling

@@ -91,8 +91,14 @@ compare the deployed state against the current dev version.`,
 			}
 		}
 		a.State.AddSite(site)
+		// Saved first: ApplyDefaultServer reloads the state from disk
+		// after a download.
+		if err := a.State.Save(); err != nil {
+			return err
+		}
 		// Only a site linked here gets the default server; a failure
-		// leaves it on php-fpm and linking goes on.
+		// leaves it on php-fpm and linking goes on. The release lookup
+		// before a download is bounded (15 s) inside; the download isn't.
 		note := a.ApplyDefaultServer(cmd.Context(), name, func(s string) { fmt.Println(s) })
 		if err := a.Apply(); err != nil {
 			return err

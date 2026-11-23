@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"pm/internal/caddy"
 	"pm/internal/config"
@@ -23,6 +25,88 @@ var (
 	availableFranken = frankenphp.Available
 	installFranken   = frankenphp.Install
 )
+
+// frankenMu serialises, within this process, everything that downloads,
+// installs, deletes or pins a FrankenPHP build: a link putting a site on
+// the default server, the panel's install, update and switch jobs, and
+// uninstall. Without it two jobs could install the same build at once, or
+// an update's prune delete a build a link is about to pin.
+var frankenMu sync.Mutex
+
+// frankenLookupTimeout bounds the release lookup (one GitHub API call)
+// before a download; the download itself takes as long as it takes.
+const frankenLookupTimeout = 15 * time.Second
+
+// lookupFranken is the published builds, asked for now (not cached).
+func lookupFranken(ctx context.Context) ([]frankenphp.Release, error) {
+	ctx, cancel := context.WithTimeout(ctx, frankenLookupTimeout)
+	defer cancel()
+	return availableFranken(ctx)
+}
+
+// The published builds as the panel lists them, cached per process: the
+// list is asked for on every Settings tab and PHP page view, and GitHub
+// allows 60 unauthenticated requests an hour. A failure (a 403 included)
+// is kept for a minute only. An install or update forgets it. The entry
+// is keyed by frankenphp.BuildsAPI, so pointing that elsewhere (tests)
+// never reuses another source's answer.
+const (
+	frankenListTTL    = 10 * time.Minute
+	frankenListErrTTL = time.Minute
+)
+
+var (
+	frankenNow  = time.Now // tests move the clock
+	frankenList struct {
+		sync.Mutex
+		api  string
+		at   time.Time
+		rels []frankenphp.Release
+		err  error
+	}
+)
+
+// cachedFrankenReleases is availableFranken through the cache above. A
+// lookup cut short by ctx (the page went away) is not kept.
+func cachedFrankenReleases(ctx context.Context) ([]frankenphp.Release, error) {
+	frankenList.Lock()
+	defer frankenList.Unlock()
+	ttl := frankenListTTL
+	if frankenList.err != nil {
+		ttl = frankenListErrTTL
+	}
+	if !frankenList.at.IsZero() && frankenList.api == frankenphp.BuildsAPI && frankenNow().Sub(frankenList.at) < ttl {
+		return append([]frankenphp.Release(nil), frankenList.rels...), frankenList.err
+	}
+	rels, err := availableFranken(ctx)
+	if err != nil && ctx.Err() != nil {
+		return rels, err
+	}
+	frankenList.api, frankenList.at = frankenphp.BuildsAPI, frankenNow()
+	frankenList.rels, frankenList.err = append([]frankenphp.Release(nil), rels...), err
+	return rels, err
+}
+
+// forgetFrankenReleases drops the cached list, so the next listing asks
+// GitHub again.
+func forgetFrankenReleases() {
+	frankenList.Lock()
+	frankenList.at = time.Time{}
+	frankenList.rels, frankenList.err = nil, nil
+	frankenList.Unlock()
+}
+
+// reloadState replaces a.State with what is saved on disk: after a long
+// download, so the changes saved meanwhile (another link, a setting) are
+// not overwritten by this App's older copy.
+func (a *App) reloadState() error {
+	st, err := config.Load(a.Paths)
+	if err != nil {
+		return err
+	}
+	a.State = st
+	return nil
+}
 
 // frankenServer is the config value of a site on FrankenPHP.
 const frankenServer = "frankenphp"
@@ -40,7 +124,21 @@ var errOctaneMissing = errors.New("worker mode needs Laravel Octane — run: com
 // used, and the published one is installed when there is none. Choosing
 // another branch for a site on FrankenPHP stops its server and keeps its
 // port.
+//
+// When a build has to be downloaded, the state is reloaded from disk
+// afterwards and the switch is made on that, so the caller's state must
+// be saved already.
 func (a *App) SetSiteServer(ctx context.Context, name, server, branch string, worker bool, progress func(string)) error {
+	frankenMu.Lock()
+	defer frankenMu.Unlock()
+	return a.setSiteServer(ctx, name, server, branch, worker, progress, false)
+}
+
+// setSiteServer is SetSiteServer under frankenMu. A download can take
+// minutes, so after one the state is reloaded and the switch decided
+// again on it (reloaded marks that second pass, which never reloads).
+func (a *App) setSiteServer(ctx context.Context, name, server, branch string, worker bool, progress func(string), reloaded bool) error {
+	want := branch
 	site := a.State.FindSite(name)
 	if site == nil {
 		return fmt.Errorf("no site named %q", name)
@@ -76,7 +174,7 @@ func (a *App) SetSiteServer(ctx context.Context, name, server, branch string, wo
 	if branch == "" {
 		branch = frankenphp.Branch(a.SiteVersion(*site))
 		if branch == "" {
-			return fmt.Errorf("%s has no PHP version — choose one: mullion server %s frankenphp --php 8.4", site.Name, site.Name)
+			return errNoPHPBranch(site.Name)
 		}
 	}
 	branch, err := normalizeBranch(branch)
@@ -87,9 +185,15 @@ func (a *App) SetSiteServer(ctx context.Context, name, server, branch string, wo
 		site.Franken.Worker = worker
 		return a.applyIfEnabled()
 	}
-	id, err := a.InstallFrankenBranch(ctx, branch, progress)
+	id, downloaded, err := a.installFrankenBranch(ctx, branch, progress)
 	if err != nil {
 		return err
+	}
+	if downloaded && !reloaded {
+		if err := a.reloadState(); err != nil {
+			return err
+		}
+		return a.setSiteServer(ctx, name, server, want, worker, progress, true)
 	}
 	if current {
 		stopFranken(a.Paths, site.Name) // it restarts on the new build
@@ -127,22 +231,48 @@ func (a *App) SetDefaultServer(server string) error {
 // php-fpm and the note says why; it is "" when nothing needs saying.
 //
 // The caller applies afterwards, as it does for any new site, so the
-// switch only saves the state here.
+// switch only saves the state here. The build is downloaded first, with
+// the state untouched; then the state is reloaded from disk (the caller
+// must have saved the new site) and the site switched only when it is
+// still linked and still on php-fpm, so a download of minutes neither
+// overwrites what changed meanwhile nor brings back an unlinked site.
 func (a *App) ApplyDefaultServer(ctx context.Context, name string, progress func(string)) (note string) {
 	if a.State.Config.DefaultServer != frankenServer {
 		return ""
 	}
 	site := a.State.FindSite(name)
-	if site == nil || !site.IsPHP() {
+	if site == nil || !site.IsPHP() || site.OnFranken() {
 		return ""
+	}
+	kept := func(err error) string { return "kept on PHP-FPM: " + err.Error() }
+	branch := frankenphp.Branch(a.SiteVersion(*site))
+	if branch == "" {
+		return kept(errNoPHPBranch(site.Name))
+	}
+	frankenMu.Lock()
+	defer frankenMu.Unlock()
+	if _, _, err := a.installFrankenBranch(ctx, branch, progress); err != nil {
+		return kept(err)
+	}
+	if err := a.reloadState(); err != nil {
+		return kept(err)
+	}
+	site = a.State.FindSite(name)
+	if site == nil || !site.IsPHP() || site.OnFranken() {
+		return "" // unlinked or switched while the build downloaded
 	}
 	prev := a.skipApply
 	a.skipApply = true
 	defer func() { a.skipApply = prev }()
-	if err := a.SetSiteServer(ctx, name, frankenServer, "", false, progress); err != nil {
-		return "kept on PHP-FPM: " + err.Error()
+	if err := a.setSiteServer(ctx, name, frankenServer, "", false, progress, true); err != nil {
+		return kept(err)
 	}
 	return ""
+}
+
+// errNoPHPBranch is the refusal for a site whose PHP version is unknown.
+func errNoPHPBranch(site string) error {
+	return fmt.Errorf("%s has no PHP version — choose one: mullion server %s frankenphp --php 8.4", site, site)
 }
 
 // normalizeBranch accepts "8.4" (or a full "8.4.27") and returns the
@@ -215,17 +345,26 @@ func releaseForBranch(rels []frankenphp.Release, branch string) (frankenphp.Rele
 // installed and returns its id: the newest installed one, or else the
 // published one, downloaded now.
 func (a *App) InstallFrankenBranch(ctx context.Context, branch string, progress func(string)) (string, error) {
-	branch, err := normalizeBranch(branch)
+	frankenMu.Lock()
+	defer frankenMu.Unlock()
+	id, _, err := a.installFrankenBranch(ctx, branch, progress)
+	return id, err
+}
+
+// installFrankenBranch is InstallFrankenBranch under frankenMu; downloaded
+// reports whether the build was downloaded now. It changes no state.
+func (a *App) installFrankenBranch(ctx context.Context, branch string, progress func(string)) (id string, downloaded bool, err error) {
+	branch, err = normalizeBranch(branch)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	installed := frankenphp.InstalledBuilds(a.Paths)
 	if b, ok := bestFranken(installed)[branch]; ok {
-		return b.ID, nil
+		return b.ID, false, nil
 	}
-	rels, err := availableFranken(ctx)
+	rels, err := lookupFranken(ctx)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	rel, ok := releaseForBranch(rels, branch)
 	if !ok {
@@ -244,12 +383,12 @@ func (a *App) InstallFrankenBranch(ctx context.Context, branch string, progress 
 		if len(set) > 0 {
 			list = strings.Join(sortBranches(set), ", ")
 		}
-		return "", fmt.Errorf("no FrankenPHP build for PHP %s on this computer — available: %s", branch, list)
+		return "", false, fmt.Errorf("no FrankenPHP build for PHP %s on this computer — available: %s", branch, list)
 	}
 	if err := a.installFrankenRelease(ctx, rel, progress); err != nil {
-		return "", err
+		return "", false, err
 	}
-	return rel.ID, nil
+	return rel.ID, true, nil
 }
 
 // installFrankenRelease downloads a build. Nothing should run a build
@@ -264,6 +403,7 @@ func (a *App) installFrankenRelease(ctx context.Context, rel frankenphp.Release,
 	if err := installFranken(ctx, a.Paths, rel, progress); err != nil {
 		return err
 	}
+	forgetFrankenReleases() // the panel's list shows it next time
 	for _, id := range frankenphp.Installed(a.Paths) {
 		if id == rel.ID {
 			return nil
@@ -321,6 +461,8 @@ func (a *App) usedFrankenPorts(except string) map[int]bool {
 // move too. Then the builds of those branches no site uses any more are
 // deleted. It returns the ids of the builds installed now.
 func (a *App) UpdateFranken(ctx context.Context, branch string, progress func(string)) ([]string, error) {
+	frankenMu.Lock()
+	defer frankenMu.Unlock()
 	installed := frankenphp.InstalledBuilds(a.Paths)
 	best := bestFranken(installed)
 	var branches []string
@@ -343,7 +485,7 @@ func (a *App) UpdateFranken(ctx context.Context, branch string, progress func(st
 	if len(branches) == 0 {
 		return []string{}, nil
 	}
-	rels, err := availableFranken(ctx)
+	rels, err := lookupFranken(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -439,6 +581,8 @@ func (a *App) pruneFranken(keep []string) {
 
 // UninstallFranken deletes an installed build no site runs on.
 func (a *App) UninstallFranken(id string) error {
+	frankenMu.Lock()
+	defer frankenMu.Unlock()
 	found := false
 	for _, have := range frankenphp.Installed(a.Paths) {
 		found = found || have == id
@@ -487,10 +631,11 @@ type FrankenBuilds struct {
 	Supported bool             `json:"supported"`
 }
 
-// FrankenBuilds lists the installed builds and the published ones.
+// FrankenBuilds lists the installed builds and the published ones (the
+// published list is cached for a while, see cachedFrankenReleases).
 func (a *App) FrankenBuilds(ctx context.Context) FrankenBuilds {
 	out := FrankenBuilds{Installed: []FrankenBuild{}, Available: []FrankenRelease{}, Supported: true}
-	rels, err := availableFranken(ctx)
+	rels, err := cachedFrankenReleases(ctx)
 	if err != nil {
 		out.Error = err.Error()
 		out.Supported = !errors.Is(err, frankenphp.ErrUnsupported)
@@ -503,7 +648,7 @@ func (a *App) FrankenBuilds(ctx context.Context) FrankenBuilds {
 	for _, b := range installed {
 		fb := FrankenBuild{ID: b.ID, Tag: b.Tag, PHP: b.PHP, Branch: b.Branch, Sites: []string{}}
 		for _, s := range a.State.Sites {
-			if s.OnFranken() && s.Franken != nil && s.Franken.Tag == b.ID {
+			if usesFranken(s, b.ID) {
 				fb.Sites = append(fb.Sites, s.Name)
 			}
 		}

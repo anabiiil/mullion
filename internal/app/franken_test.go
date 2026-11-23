@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"pm/internal/caddy"
 	"pm/internal/config"
@@ -40,7 +41,18 @@ func frankenBareApp(t *testing.T) (*App, *[]string) {
 		t.Fatal("unexpected FrankenPHP install")
 		return nil
 	}
+	forgetFrankenReleases()
+	t.Cleanup(forgetFrankenReleases)
 	return a, stopped
+}
+
+// saveState saves the sandbox state: the switches that download reload
+// it from disk afterwards.
+func saveState(t *testing.T, a *App) {
+	t.Helper()
+	if err := a.State.Save(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // frankenTestApp is frankenBareApp with the legacy v1.14.0 build
@@ -299,6 +311,7 @@ func TestSetSiteServerUsesSitePHPBranch(t *testing.T) {
 	a.State.Config.GlobalPHP = "8.3.30"
 	installs := fakeFrankenNet(t, fakeBuild("v1.14.0", "8.6.0"), fakeBuild("v1.14.0", "8.3.30"))
 	addLaravelSite(t, a, "shop", "")
+	saveState(t, a)
 	if err := a.SetSiteServer(context.Background(), "shop", "frankenphp", "", false, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -503,6 +516,7 @@ func TestFrankenBuildsOfflineStillListsInstalled(t *testing.T) {
 		t.Errorf("builds = %+v", b)
 	}
 	// An unsupported platform is not a network error.
+	forgetFrankenReleases()
 	availableFranken = func(context.Context) ([]frankenphp.Release, error) {
 		return nil, fmt.Errorf("probe: %w", frankenphp.ErrUnsupported)
 	}
@@ -533,14 +547,15 @@ func TestInstallFrankenBranch(t *testing.T) {
 
 func TestSetDefaultServerValidates(t *testing.T) {
 	a, _ := frankenBareApp(t)
-	for in, want := range map[string]string{
-		"": "", "fpm": "", "php-fpm": "", "FPM": "", " frankenphp ": "frankenphp", "FrankenPHP": "frankenphp",
+	// A slice, not a map: the refusal below checks the last stored value.
+	for _, c := range []struct{ in, want string }{
+		{"", ""}, {"fpm", ""}, {"php-fpm", ""}, {"FPM", ""}, {" frankenphp ", "frankenphp"}, {"FrankenPHP", "frankenphp"},
 	} {
-		if err := a.SetDefaultServer(in); err != nil {
-			t.Fatalf("SetDefaultServer(%q) = %v", in, err)
+		if err := a.SetDefaultServer(c.in); err != nil {
+			t.Fatalf("SetDefaultServer(%q) = %v", c.in, err)
 		}
-		if got := a.State.Config.DefaultServer; got != want {
-			t.Errorf("SetDefaultServer(%q): stored %q, want %q", in, got, want)
+		if got := a.State.Config.DefaultServer; got != c.want {
+			t.Errorf("SetDefaultServer(%q): stored %q, want %q", c.in, got, c.want)
 		}
 	}
 	if err := a.SetDefaultServer("nginx"); err == nil {
@@ -567,6 +582,7 @@ func TestLinkDefaultFrankenFallsBack(t *testing.T) {
 		return nil, errors.New("checking for FrankenPHP releases: offline")
 	}
 	addLaravelSite(t, a, "shop", "")
+	saveState(t, a)
 	note := a.ApplyDefaultServer(context.Background(), "shop", nil)
 	if !strings.HasPrefix(note, "kept on PHP-FPM: ") || !strings.Contains(note, "offline") {
 		t.Fatalf("note = %q", note)
@@ -584,6 +600,7 @@ func TestLinkDefaultFrankenUsesSiteBranch(t *testing.T) {
 		t.Fatal(err)
 	}
 	addLaravelSite(t, a, "shop", "")
+	saveState(t, a)
 	if note := a.ApplyDefaultServer(context.Background(), "shop", nil); note != "" {
 		t.Fatalf("note = %q", note)
 	}
@@ -597,6 +614,7 @@ func TestLinkDefaultFrankenUsesSiteBranch(t *testing.T) {
 	// A site isolated on another PHP gets that branch.
 	addLaravelSite(t, a, "blog", "")
 	a.State.FindSite("blog").PHP = "8.4.27"
+	saveState(t, a)
 	if note := a.ApplyDefaultServer(context.Background(), "blog", nil); note != "" {
 		t.Fatalf("note = %q", note)
 	}
@@ -707,5 +725,299 @@ func TestUpdateFrankenMovesSitesOffOlderBuilds(t *testing.T) {
 	}
 	if got := strings.Join(frankenphp.Installed(a.Paths), ","); got != "v1.14.0-php8.6.0" {
 		t.Errorf("installed = %s", got)
+	}
+}
+
+// blockingInstall makes installFranken seed the build only once release
+// is closed; started is closed when the download begins.
+func blockingInstall(t *testing.T, rels ...frankenphp.Release) (started, release chan struct{}) {
+	t.Helper()
+	started, release = make(chan struct{}), make(chan struct{})
+	availableFranken = func(context.Context) ([]frankenphp.Release, error) { return rels, nil }
+	installFranken = func(_ context.Context, p pmdir.Paths, rel frankenphp.Release, _ func(string)) error {
+		close(started)
+		<-release
+		seedFranken(t, p, rel.ID, rel.PHP)
+		return nil
+	}
+	return started, release
+}
+
+// changeOnDisk edits the saved state the way another request would while
+// this App downloads: load, change, save.
+func changeOnDisk(t *testing.T, a *App, change func(*config.State)) {
+	t.Helper()
+	st, err := config.Load(a.Paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	change(st)
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// What is saved while the default server's build downloads (another
+// link, a setting) survives the switch.
+func TestApplyDefaultServerKeepsChangesMadeDuringDownload(t *testing.T) {
+	a, _ := frankenBareApp(t)
+	if err := a.SetDefaultServer("frankenphp"); err != nil {
+		t.Fatal(err)
+	}
+	addLaravelSite(t, a, "shop", "")
+	saveState(t, a)
+	started, release := blockingInstall(t, fakeBuild("v1.14.0", "8.3.26"))
+	done := make(chan string)
+	go func() { done <- a.ApplyDefaultServer(context.Background(), "shop", nil) }()
+	<-started
+	other := t.TempDir()
+	changeOnDisk(t, a, func(st *config.State) {
+		st.AddSite(config.Site{Name: "blog", Path: other})
+		st.Config.MySQLPassword = "changed-meanwhile"
+	})
+	close(release)
+	if note := <-done; note != "" {
+		t.Fatalf("note = %q", note)
+	}
+	st, err := config.Load(a.Paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.FindSite("blog") == nil || st.Config.MySQLPassword != "changed-meanwhile" {
+		t.Errorf("a change made during the download was lost: sites %+v, config %+v", st.Sites, st.Config)
+	}
+	if s := st.FindSite("shop"); s == nil || !s.OnFranken() || s.Franken == nil || s.Franken.Tag != "v1.14.0-php8.3.26" {
+		t.Errorf("shop = %+v", s)
+	}
+	if a.State.FindSite("blog") == nil {
+		t.Error("the App's state was not reloaded")
+	}
+}
+
+// A site unlinked while its build downloads is not brought back.
+func TestApplyDefaultServerSiteRemovedDuringDownload(t *testing.T) {
+	a, _ := frankenBareApp(t)
+	if err := a.SetDefaultServer("frankenphp"); err != nil {
+		t.Fatal(err)
+	}
+	addLaravelSite(t, a, "shop", "")
+	saveState(t, a)
+	started, release := blockingInstall(t, fakeBuild("v1.14.0", "8.3.26"))
+	done := make(chan string)
+	go func() { done <- a.ApplyDefaultServer(context.Background(), "shop", nil) }()
+	<-started
+	changeOnDisk(t, a, func(st *config.State) { st.RemoveSite("shop") })
+	close(release)
+	if note := <-done; note != "" {
+		t.Errorf("note = %q", note)
+	}
+	st, err := config.Load(a.Paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.FindSite("shop") != nil {
+		t.Errorf("the unlinked site came back: %+v", st.FindSite("shop"))
+	}
+}
+
+// A site switched by hand while its build downloads keeps that choice.
+func TestApplyDefaultServerSiteSwitchedDuringDownload(t *testing.T) {
+	a, _ := frankenBareApp(t)
+	if err := a.SetDefaultServer("frankenphp"); err != nil {
+		t.Fatal(err)
+	}
+	seedFranken(t, a.Paths, "v1.14.0-php8.4.27", "8.4.27")
+	addLaravelSite(t, a, "shop", "")
+	saveState(t, a)
+	started, release := blockingInstall(t, fakeBuild("v1.14.0", "8.3.26"))
+	done := make(chan string)
+	go func() { done <- a.ApplyDefaultServer(context.Background(), "shop", nil) }()
+	<-started
+	changeOnDisk(t, a, func(st *config.State) {
+		s := st.FindSite("shop")
+		s.Server, s.Franken = "frankenphp", &config.Franken{Tag: "v1.14.0-php8.4.27", Port: 44001}
+	})
+	close(release)
+	if note := <-done; note != "" {
+		t.Errorf("note = %q", note)
+	}
+	st, _ := config.Load(a.Paths)
+	if f := st.FindSite("shop").Franken; f == nil || f.Tag != "v1.14.0-php8.4.27" || f.Port != 44001 {
+		t.Errorf("franken = %+v", f)
+	}
+}
+
+// The panel's switch job (SetSiteServer on a freshly loaded App) also
+// keeps what was saved while it downloaded.
+func TestSetSiteServerKeepsChangesMadeDuringDownload(t *testing.T) {
+	a, _ := frankenBareApp(t)
+	addLaravelSite(t, a, "shop", "")
+	saveState(t, a)
+	started, release := blockingInstall(t, fakeBuild("v1.14.0", "8.3.26"))
+	done := make(chan error)
+	go func() { done <- a.SetSiteServer(context.Background(), "shop", "frankenphp", "", false, nil) }()
+	<-started
+	other := t.TempDir()
+	changeOnDisk(t, a, func(st *config.State) { st.AddSite(config.Site{Name: "blog", Path: other}) })
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	st, err := config.Load(a.Paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.FindSite("blog") == nil {
+		t.Error("a site linked during the download was lost")
+	}
+	if s := st.FindSite("shop"); !s.OnFranken() || s.Franken.Tag != "v1.14.0-php8.3.26" {
+		t.Errorf("shop = %+v", s)
+	}
+
+	// Unlinked during the download: an error, and it stays unlinked.
+	addLaravelSite(t, a, "cart", "")
+	a.State.FindSite("cart").PHP = "8.4.27"
+	saveState(t, a)
+	started, release = blockingInstall(t, fakeBuild("v1.14.0", "8.4.27"))
+	go func() { done <- a.SetSiteServer(context.Background(), "cart", "frankenphp", "", false, nil) }()
+	<-started
+	changeOnDisk(t, a, func(st *config.State) { st.RemoveSite("cart") })
+	close(release)
+	if err := <-done; err == nil || !strings.Contains(err.Error(), `no site named "cart"`) {
+		t.Errorf("err = %v", err)
+	}
+	if st, _ := config.Load(a.Paths); st.FindSite("cart") != nil {
+		t.Error("the unlinked site came back")
+	}
+}
+
+// Downloads, installs, prunes and pins are serialised: an uninstall (or
+// update, or another switch) waits for the link's download and pin.
+func TestFrankenOperationsAreSerialised(t *testing.T) {
+	a, _ := frankenBareApp(t)
+	if err := a.SetDefaultServer("frankenphp"); err != nil {
+		t.Fatal(err)
+	}
+	addLaravelSite(t, a, "shop", "")
+	saveState(t, a)
+	started, release := blockingInstall(t, fakeBuild("v1.14.0", "8.3.26"))
+	done := make(chan string)
+	go func() { done <- a.ApplyDefaultServer(context.Background(), "shop", nil) }()
+	<-started
+
+	// A second App, as a parallel panel job would load.
+	st, err := config.Load(a.Paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &App{Paths: a.Paths, State: st, skipApply: true}
+	seedFranken(t, a.Paths, "v1.14.0", "8.6.0") // an unused build to uninstall
+	uninstalled := make(chan error)
+	go func() { uninstalled <- b.UninstallFranken("v1.14.0") }()
+	select {
+	case err := <-uninstalled:
+		t.Fatalf("uninstall ran during the download: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	if note := <-done; note != "" {
+		t.Fatalf("note = %q", note)
+	}
+	if err := <-uninstalled; err != nil {
+		t.Fatal(err)
+	}
+	// The pinned build is still there; only the unused one went.
+	if got := strings.Join(frankenphp.Installed(a.Paths), ","); got != "v1.14.0-php8.3.26" {
+		t.Errorf("installed = %s", got)
+	}
+}
+
+// The panel's build list asks GitHub once per ten minutes; an install
+// forgets the cached answer.
+func TestFrankenBuildsCachesReleases(t *testing.T) {
+	a, _ := frankenBareApp(t)
+	calls := 0
+	rels := []frankenphp.Release{fakeBuild("v1.14.0", "8.4.27")}
+	availableFranken = func(context.Context) ([]frankenphp.Release, error) {
+		calls++
+		return rels, nil
+	}
+	installFranken = func(_ context.Context, p pmdir.Paths, rel frankenphp.Release, _ func(string)) error {
+		seedFranken(t, p, rel.ID, rel.PHP)
+		return nil
+	}
+	now := time.Now()
+	frankenNow = func() time.Time { return now }
+	t.Cleanup(func() { frankenNow = time.Now })
+
+	ctx := context.Background()
+	if b := a.FrankenBuilds(ctx); len(b.Available) != 1 || calls != 1 {
+		t.Fatalf("first: available = %+v, calls = %d", b.Available, calls)
+	}
+	now = now.Add(9 * time.Minute)
+	if b := a.FrankenBuilds(ctx); len(b.Available) != 1 || calls != 1 {
+		t.Errorf("within the TTL: available = %+v, calls = %d", b.Available, calls)
+	}
+	// An install asks for real and forgets the cache.
+	if _, err := a.InstallFrankenBranch(ctx, "8.4", nil); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 {
+		t.Errorf("install used the cache: calls = %d", calls)
+	}
+	if a.FrankenBuilds(ctx); calls != 3 {
+		t.Errorf("after an install: calls = %d, want a fresh lookup", calls)
+	}
+	now = now.Add(11 * time.Minute)
+	if a.FrankenBuilds(ctx); calls != 4 {
+		t.Errorf("after the TTL: calls = %d", calls)
+	}
+
+	// A failure is kept for a minute only.
+	forgetFrankenReleases()
+	availableFranken = func(context.Context) ([]frankenphp.Release, error) {
+		calls++
+		return nil, errors.New("403 rate limited")
+	}
+	calls = 0
+	for i := 0; i < 3; i++ {
+		if b := a.FrankenBuilds(ctx); !strings.Contains(b.Error, "403") {
+			t.Fatalf("error = %q", b.Error)
+		}
+	}
+	if calls != 1 {
+		t.Errorf("a failure hammered the API: calls = %d", calls)
+	}
+	now = now.Add(61 * time.Second)
+	a.FrankenBuilds(ctx)
+	if calls != 2 {
+		t.Errorf("a failure was kept past a minute: calls = %d", calls)
+	}
+
+	// A lookup cut short by the request is not kept.
+	forgetFrankenReleases()
+	calls = 0
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	availableFranken = func(c context.Context) ([]frankenphp.Release, error) {
+		calls++
+		return nil, c.Err()
+	}
+	a.FrankenBuilds(cctx)
+	availableFranken = func(context.Context) ([]frankenphp.Release, error) { calls++; return rels, nil }
+	if b := a.FrankenBuilds(ctx); len(b.Available) != 1 || calls != 2 {
+		t.Errorf("a cancelled lookup was cached: available = %+v, calls = %d", b.Available, calls)
+	}
+}
+
+// The build list counts a site by its pin, like uninstall and prune.
+func TestFrankenBuildsSitesByPin(t *testing.T) {
+	a, _ := frankenTestApp(t)
+	availableFranken = func(context.Context) ([]frankenphp.Release, error) { return nil, nil }
+	addLaravelSite(t, a, "shop", "")
+	a.State.FindSite("shop").Franken = &config.Franken{Tag: "v1.14.0", Port: 44001} // Server left ""
+	b := a.FrankenBuilds(context.Background())
+	if len(b.Installed) != 1 || strings.Join(b.Installed[0].Sites, ",") != "shop" {
+		t.Errorf("installed = %+v", b.Installed)
 	}
 }
