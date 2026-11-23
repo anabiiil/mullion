@@ -3008,6 +3008,14 @@ function renderPhpVersions(s) {
 const frkLabel = b => (b.php ? 'PHP ' + b.php + ' · ' : '') + 'FrankenPHP ' + b.tag;
 // frkIdLabel names a build by its id ("v1.14.0-php8.4.27"); a legacy id
 // is only the tag.
+// frkNameOf names a build for messages: "PHP 8.6.0 · FrankenPHP v1.14.0".
+// The PHP of a legacy id (tag only) comes from the installed list.
+function frkNameOf(id) {
+  const b = frkBuilds && (frkBuilds.installed || []).find(x => x.id === id);
+  if (b) return frkLabel(b);
+  const m = /^(v[\d.]+)-php([\d.]+)$/.exec(String(id));
+  return m ? 'PHP ' + m[2] + ' · FrankenPHP ' + m[1] : 'FrankenPHP ' + id;
+}
 function frkIdLabel(id) {
   const m = /^(v[\d.]+)-php([\d.]+)$/.exec(String(id));
   return m ? 'PHP ' + m[2] + ' · ' + m[1] : String(id);
@@ -3060,19 +3068,19 @@ function renderFrankenCard() {
     const branch = el.dataset.frkUpdate, to = frkIdLabel(el.dataset.frkTo);
     const ids = await runJob('Updating FrankenPHP to ' + to + '… (this can take a minute)',
       '/api/frankenphp/update', { branch },
-      r => r && r.length ? 'FrankenPHP updated to ' + r.map(frkIdLabel).join(', ') : 'FrankenPHP is up to date');
+      r => r && r.length ? 'FrankenPHP updated to ' + r.map(frkNameOf).join(', ') : 'FrankenPHP is up to date');
     if (ids !== undefined) loadFrankenCard();
   });
   tb.querySelectorAll('[data-frk-uninstall]').forEach(el => el.onclick = async () => {
     const id = el.dataset.frkUninstall;
     const ok = await confirmModal({
       title: 'Uninstall FrankenPHP?',
-      message: `Remove <span class="mono">${esc(frkIdLabel(id))}</span>? No site runs on it. You can install it again later.`,
+      message: `Remove <span class="mono">${esc(frkNameOf(id))}</span>? No site runs on it. You can install it again later.`,
       confirmText: 'Uninstall',
       danger: true,
     });
     if (!ok) return;
-    await act('Removing FrankenPHP…', '/api/frankenphp/uninstall', { id }, 'Removed FrankenPHP ' + frkIdLabel(id));
+    await act('Removing FrankenPHP…', '/api/frankenphp/uninstall', { id }, 'Removed ' + frkNameOf(id));
     loadFrankenCard();
   });
   msg.textContent = d.error ? 'Could not check for published builds: ' + d.error : '';
@@ -3082,7 +3090,7 @@ $('btn-frk-install').onclick = async () => {
   const branch = $('frk-branch').value;
   if (!branch) return toast('Choose a PHP version first');
   const id = await runJob('Downloading FrankenPHP for PHP ' + branch + '… (this can take a minute)',
-    '/api/frankenphp/install', { branch }, r => 'Installed FrankenPHP ' + frkIdLabel(r));
+    '/api/frankenphp/install', { branch }, r => 'Installed ' + frkNameOf(r));
   if (id !== undefined) loadFrankenCard();
 };
 

@@ -4845,6 +4845,17 @@
   const frkOn = () => !!frk && frkSite === cur && frk.server === 'frankenphp';
   const phpBranchOf = v => String(v || '').split('.').slice(0, 2).join('.');
   const frkSitePhp = () => info.php || info.globalPhp || '';
+  // frkParts splits a build id: "v1.14.0-php8.4.27" is tag v1.14.0 with
+  // PHP 8.4.27; a legacy id is just the tag.
+  function frkParts(id) {
+    const m = /^(v\d+(?:\.\d+)*)(?:-php(\d+(?:\.\d+)*))?$/.exec(String(id || ''));
+    return m ? { tag: m[1], php: m[2] || '' } : { tag: String(id || ''), php: '' };
+  }
+  // frkUpdateLabel reads "PHP 8.4.28 · v1.14.0" (just the tag for a legacy id).
+  function frkUpdateLabel(id) {
+    const p = frkParts(id);
+    return (p.php ? 'PHP ' + p.php + ' · ' : '') + p.tag;
+  }
   // frkHint is the one sentence the Settings tab and the profiler share.
   function frkHint(f) {
     const sitePhp = frkSitePhp();
@@ -4862,13 +4873,15 @@
   }
   function frkValue() {
     if (!frkOn()) return 'fpm';
-    return 'frankenphp:' + (frk.branch || phpBranchOf(frk.phpVersion));
+    const br = frk.branch || phpBranchOf(frk.phpVersion);
+    return br ? 'frankenphp:' + br : 'frankenphp'; // no branch known (the build's binary is missing)
   }
   function frkOptions() {
     const sel = frkValue();
     const opts = [`<option value="fpm" ${sel === 'fpm' ? 'selected' : ''}>PHP-FPM (default)</option>`];
     const branches = frkBranches();
-    if (sel !== 'fpm' && !branches.includes(sel.slice(11))) branches.push(sel.slice(11));
+    if (sel === 'frankenphp') opts.push('<option value="frankenphp" selected>FrankenPHP</option>');
+    else if (sel !== 'fpm' && !branches.includes(sel.slice(11))) branches.push(sel.slice(11));
     branches.forEach(br => opts.push(`<option value="frankenphp:${esc(br)}" ${sel === 'frankenphp:' + br ? 'selected' : ''}>FrankenPHP · PHP ${esc(br)}</option>`));
     if (!frkBuilds || frkBuilds.supported) opts.push('<option value="install">Install another FrankenPHP…</option>');
     return opts.join('');
@@ -4905,16 +4918,17 @@
       return;
     }
     const noOctane = !frk.octaneInstalled && !frk.worker;
+    const curTag = frkParts(frk.tag), curPhp = frk.phpVersion || curTag.php;
     const build = frkBuilds && (frkBuilds.installed || []).find(b => b.id === frk.tag);
     const newer = build && build.update;
-    box.innerHTML = `<div class="mp-status"><span class="mp-dot ${frk.running ? 'on' : ''}"></span>FrankenPHP <span class="mono">${esc(frk.tag || '—')}</span> · PHP <span class="mono">${esc(frk.phpVersion || '—')}</span> · ${frk.running ? 'running' + (frk.port ? ' on <span class="mono">:' + frk.port + '</span>' : '') : 'stopped'}</div>
+    box.innerHTML = `<div class="mp-status"><span class="mp-dot ${frk.running ? 'on' : ''}"></span>FrankenPHP <span class="mono">${esc(curTag.tag || '—')}</span> · PHP <span class="mono">${esc(curPhp || '—')}</span> · ${frk.running ? 'running' + (frk.port ? ' on <span class="mono">:' + frk.port + '</span>' : '') : 'stopped'}</div>
       <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-top:8px">
         <label class="toggle" ${noOctane ? 'title="Worker mode needs Laravel Octane — run: composer require laravel/octane"' : ''}><span class="switch"><input type="checkbox" data-id="mp-frk-worker" ${frk.worker ? 'checked' : ''} ${noOctane ? 'disabled' : ''}><i></i></span>Worker mode (Octane)</label>
         <button class="sm" data-id="mp-frk-log">View log</button>
-        ${newer ? `<button class="sm primary" data-id="mp-frk-update" title="${esc(build.update)} is available">Update to ${esc(build.update)}</button>` : ''}
+        ${newer ? `<button class="sm primary" data-id="mp-frk-update" title="${esc(frkUpdateLabel(build.update))} is available">Update to ${esc(frkUpdateLabel(build.update))}</button>` : ''}
       </div>
       <div class="mp-sub" style="margin-top:6px">${esc(frkHint(frk))}</div>`;
-    box.querySelector('[data-id="mp-frk-worker"]').onchange = e => setServer('frankenphp', frk.branch, e.target.checked);
+    box.querySelector('[data-id="mp-frk-worker"]').onchange = e => setServer('frankenphp', frk.branch || '', e.target.checked);
     box.querySelector('[data-id="mp-frk-log"]').onclick = () => openLogModal(
       { name: 'FrankenPHP — ' + cur, command: frk.log || '' },
       async n => (await call('/api/sites/franken/log', { name: cur, lines: n })).log);
@@ -4948,7 +4962,7 @@
     frkBuilds = null;
     refreshPanel();
     if (!destroyed) await loadFranken();
-    if (ids !== undefined) say(ids && ids.length ? 'FrankenPHP updated to ' + ids.join(', ') : 'FrankenPHP is up to date');
+    if (ids !== undefined) say(ids && ids.length ? 'FrankenPHP updated to ' + ids.map(frkUpdateLabel).join(', ') : 'FrankenPHP is up to date');
   }
 
   async function rename() {
