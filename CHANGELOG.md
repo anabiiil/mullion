@@ -17,7 +17,9 @@ All notable changes to Mullion. Versions follow [semantic versioning](https://se
   uninstall <build>`. The builds come from
   [anabiiil/frankenphp-builds](https://github.com/anabiiil/frankenphp-builds),
   made from the official FrankenPHP sources. Every download is checked
-  against its published SHA-256.
+  against its published SHA-256. Apple Silicon Macs get PHP 8.2–8.6.
+  Windows gets 8.4–8.6, because FrankenPHP doesn't build against PHP
+  8.2/8.3 there.
 - **Default server for new sites** in Settings → PHP sites (or
   `mullion server --default frankenphp`). It applies to PHP sites you
   link from then on, and existing sites keep their server. If
