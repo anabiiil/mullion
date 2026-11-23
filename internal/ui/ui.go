@@ -1791,6 +1791,7 @@ func registerFranken(api apiRegistrar) {
 		var in struct {
 			Name   string
 			Server string
+			Branch string // PHP branch of the FrankenPHP build ("8.4"); "" = the site's own
 			Worker bool
 		}
 		if err := decodeJSON(r, &in); err != nil {
@@ -1812,7 +1813,7 @@ func registerFranken(api apiRegistrar) {
 			a2.Progress = setStatus
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 			defer cancel()
-			if err := a2.SetSiteServer(ctx, in.Name, in.Server, "", in.Worker, setStatus); err != nil {
+			if err := a2.SetSiteServer(ctx, in.Name, in.Server, strings.TrimSpace(in.Branch), in.Worker, setStatus); err != nil {
 				return nil, err
 			}
 			return "ok", nil // a non-empty result tells the page it worked
@@ -1853,16 +1854,48 @@ func registerFranken(api apiRegistrar) {
 		}
 		return map[string]string{"log": tailLines(info.Log, lines)}, nil
 	})
-	// latest is the newest FrankenPHP release (empty when GitHub is not
-	// reachable); the page asks after it has painted.
-	api("/api/frankenphp/latest", func(a *app.App, r *http.Request) (any, error) {
-		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	// builds lists what is installed and what can be installed; the
+	// release lookup is bounded so the card paints without GitHub.
+	api("/api/frankenphp/builds", func(a *app.App, r *http.Request) (any, error) {
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
-		rel, err := frankenphp.Latest(ctx)
-		if err != nil {
-			return map[string]string{"latest": ""}, nil
+		return a.FrankenBuilds(ctx), nil
+	})
+	// install downloads the newest build of one PHP branch (a job).
+	api("/api/frankenphp/install", func(a *app.App, r *http.Request) (any, error) {
+		var in struct{ Branch string }
+		if err := decodeJSON(r, &in); err != nil {
+			return nil, err
 		}
-		return map[string]string{"latest": rel.Tag}, nil
+		branch := strings.TrimSpace(in.Branch)
+		if branch == "" {
+			return nil, errors.New("choose a PHP version first")
+		}
+		id, err := jobs.startInstall(func(setStatus func(string)) (any, error) {
+			a2, err := app.New()
+			if err != nil {
+				return nil, err
+			}
+			a2.Progress = setStatus
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+			defer cancel()
+			return a2.InstallFrankenBranch(ctx, branch, setStatus)
+		})
+		if err != nil {
+			return nil, err
+		}
+		return map[string]string{"job": id}, nil
+	})
+	// uninstall deletes a build no site runs on; the refusal names the sites.
+	api("/api/frankenphp/uninstall", func(a *app.App, r *http.Request) (any, error) {
+		var in struct{ ID string }
+		if err := decodeJSON(r, &in); err != nil {
+			return nil, err
+		}
+		if err := a.UninstallFranken(in.ID); err != nil {
+			return nil, err
+		}
+		return "ok", nil
 	})
 	api("/api/frankenphp/update", func(a *app.App, r *http.Request) (any, error) {
 		var in struct{ Branch string }

@@ -4741,9 +4741,7 @@
     }
     if (isPHP()) {
       rows.push(`<div class="k">Server<small>for this site</small></div>
-        <div><select data-id="mp-set-server" disabled>
-            <option value="fpm" ${frkOn() ? '' : 'selected'}>PHP-FPM (default)</option>
-            <option value="frankenphp" ${frkOn() ? 'selected' : ''}>FrankenPHP</option></select>
+        <div><select data-id="mp-set-server" disabled>${frkOptions()}</select>
           <div data-id="mp-frk" style="flex-basis:100%"></div></div>`);
     }
     if (isNode()) {
@@ -4799,7 +4797,7 @@
     if (php) php.onchange = () => action('Switching PHP version…', '/api/sites/isolate', { name: cur, version: php.value }, 'PHP version updated');
     const srv = p.querySelector('[data-id="mp-set-server"]');
     if (srv) {
-      srv.onchange = () => setServer(srv.value, false);
+      srv.onchange = () => pickServer(srv.value);
       paintFranken(); // what is known already, so a re-render doesn't flicker
       loadFranken();
     }
@@ -4840,22 +4838,43 @@
   }
 
   /* ── server: PHP-FPM or FrankenPHP ── */
-  let frk = null, frkSite = '', frkLatest = '';
+  // frk is /api/sites/franken's answer for this site; frkBuilds is
+  // /api/frankenphp/builds (what is installed, what could be). The select
+  // values are "fpm", "frankenphp:<PHP branch>" and "install".
+  let frk = null, frkSite = '', frkBuilds = null;
   const frkOn = () => !!frk && frkSite === cur && frk.server === 'frankenphp';
+  const phpBranchOf = v => String(v || '').split('.').slice(0, 2).join('.');
+  const frkSitePhp = () => info.php || info.globalPhp || '';
   // frkHint is the one sentence the Settings tab and the profiler share.
   function frkHint(f) {
-    return `FrankenPHP has its own PHP${f && f.phpVersion ? ' (' + f.phpVersion + ')' : ''}. Artisan, workers and Composer still use ${info.php || info.globalPhp ? 'PHP ' + (info.php || info.globalPhp) : "the site's PHP"}. The profiler isn't available on FrankenPHP.`;
+    const sitePhp = frkSitePhp();
+    const differs = f && f.phpVersion && sitePhp && phpBranchOf(f.phpVersion) !== phpBranchOf(sitePhp);
+    return (differs ? `FrankenPHP runs PHP ${f.phpVersion}; Artisan and Composer use PHP ${sitePhp}. ` : '') +
+      "The profiler isn't available on FrankenPHP.";
   }
-  // tagNum turns "v1.14.0" into comparable numbers.
-  const tagNum = t => String(t || '').replace(/^v/, '').split('.').map(x => parseInt(x, 10) || 0);
-  function tagNewer(a, b) {
-    const x = tagNum(a), y = tagNum(b);
-    for (let i = 0; i < Math.max(x.length, y.length); i++) {
-      if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
-    }
-    return false;
+  // frkBranches are the PHP branches with an installed build, plus the
+  // one this site runs on.
+  function frkBranches() {
+    const out = [];
+    ((frkBuilds && frkBuilds.installed) || []).forEach(b => { if (b.branch && !out.includes(b.branch)) out.push(b.branch); });
+    if (frkOn() && frk.branch && !out.includes(frk.branch)) out.push(frk.branch);
+    return out.sort((x, y) => parseFloat(y) - parseFloat(x));
   }
-  // loadFranken reads the site's server state and paints the Server row.
+  function frkValue() {
+    if (!frkOn()) return 'fpm';
+    return 'frankenphp:' + (frk.branch || phpBranchOf(frk.phpVersion));
+  }
+  function frkOptions() {
+    const sel = frkValue();
+    const opts = [`<option value="fpm" ${sel === 'fpm' ? 'selected' : ''}>PHP-FPM (default)</option>`];
+    const branches = frkBranches();
+    if (sel !== 'fpm' && !branches.includes(sel.slice(11))) branches.push(sel.slice(11));
+    branches.forEach(br => opts.push(`<option value="frankenphp:${esc(br)}" ${sel === 'frankenphp:' + br ? 'selected' : ''}>FrankenPHP · PHP ${esc(br)}</option>`));
+    if (!frkBuilds || frkBuilds.supported) opts.push('<option value="install">Install another FrankenPHP…</option>');
+    return opts.join('');
+  }
+  // loadFranken reads the site's server state and paints the Server row;
+  // the build list (which asks GitHub) follows once the row is up.
   async function loadFranken() {
     const g = gen, site = cur;
     try {
@@ -4867,13 +4886,11 @@
       return null;
     }
     paintFranken();
-    if (frk.server === 'frankenphp' && !frkLatest) {
-      call('/api/frankenphp/latest', {}).then(r => {
-        if (!live(g) || !r || !r.latest) return;
-        frkLatest = r.latest;
-        paintFranken();
-      }).catch(() => {});
-    }
+    call('/api/frankenphp/builds', {}).then(r => {
+      if (!live(g) || site !== cur || !r) return;
+      frkBuilds = r;
+      paintFranken();
+    }).catch(() => {});
     return frk;
   }
   function paintFranken() {
@@ -4882,38 +4899,56 @@
     const box = els.panel.querySelector('[data-id="mp-frk"]');
     if (!sel || !box) return;
     sel.disabled = false;
-    sel.value = frk.server === 'frankenphp' ? 'frankenphp' : 'fpm';
-    if (frk.server !== 'frankenphp') { box.innerHTML = ''; return; }
+    sel.innerHTML = frkOptions();
+    if (frk.server !== 'frankenphp') {
+      box.innerHTML = frkBuilds && !frkBuilds.supported && frkBuilds.error ? `<div class="mp-sub">${esc(frkBuilds.error)}</div>` : '';
+      return;
+    }
     const noOctane = !frk.octaneInstalled && !frk.worker;
-    const newer = frkLatest && frk.tag && tagNewer(frkLatest, frk.tag);
+    const build = frkBuilds && (frkBuilds.installed || []).find(b => b.id === frk.tag);
+    const newer = build && build.update;
     box.innerHTML = `<div class="mp-status"><span class="mp-dot ${frk.running ? 'on' : ''}"></span>FrankenPHP <span class="mono">${esc(frk.tag || '—')}</span> · PHP <span class="mono">${esc(frk.phpVersion || '—')}</span> · ${frk.running ? 'running' + (frk.port ? ' on <span class="mono">:' + frk.port + '</span>' : '') : 'stopped'}</div>
       <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-top:8px">
         <label class="toggle" ${noOctane ? 'title="Worker mode needs Laravel Octane — run: composer require laravel/octane"' : ''}><span class="switch"><input type="checkbox" data-id="mp-frk-worker" ${frk.worker ? 'checked' : ''} ${noOctane ? 'disabled' : ''}><i></i></span>Worker mode (Octane)</label>
         <button class="sm" data-id="mp-frk-log">View log</button>
-        ${newer ? `<button class="sm primary" data-id="mp-frk-update" title="${esc(frkLatest)} is available">Update FrankenPHP</button>` : ''}
+        ${newer ? `<button class="sm primary" data-id="mp-frk-update" title="${esc(build.update)} is available">Update to ${esc(build.update)}</button>` : ''}
       </div>
       <div class="mp-sub" style="margin-top:6px">${esc(frkHint(frk))}</div>`;
-    box.querySelector('[data-id="mp-frk-worker"]').onchange = e => setServer('frankenphp', e.target.checked);
+    box.querySelector('[data-id="mp-frk-worker"]').onchange = e => setServer('frankenphp', frk.branch, e.target.checked);
     box.querySelector('[data-id="mp-frk-log"]').onclick = () => openLogModal(
       { name: 'FrankenPHP — ' + cur, command: frk.log || '' },
       async n => (await call('/api/sites/franken/log', { name: cur, lines: n })).log);
     const up = box.querySelector('[data-id="mp-frk-update"]');
-    if (up) up.onclick = updateFranken;
+    if (up) up.onclick = () => updateFranken(build.branch);
   }
-  async function setServer(server, worker) {
+  // pickServer handles the Server select: PHP-FPM, a FrankenPHP build of
+  // one PHP branch, or the way to install another (the PHP page's card).
+  function pickServer(value) {
+    if (value === 'install') {
+      paintFranken();
+      location.hash = '#php';
+      setTimeout(() => { const c = document.getElementById('frk-card'); if (c) c.scrollIntoView({ block: 'start' }); }, 80);
+      return;
+    }
+    if (value === frkValue()) return;
+    if (value === 'fpm') return setServer('fpm', '', false);
+    const branch = value.replace(/^frankenphp:/, '');
+    setServer('frankenphp', branch, frkOn() && !!frk.worker);
+  }
+  async function setServer(server, branch, worker) {
     const r = await jobResult(server === 'frankenphp'
-      ? 'Switching to FrankenPHP… (the first switch downloads it)' : 'Switching to PHP-FPM…',
-    '/api/sites/server', { name: cur, server, worker });
+      ? 'Switching to FrankenPHP' + (branch ? ' (PHP ' + branch + ')' : '') + '… (a missing build is downloaded first)' : 'Switching to PHP-FPM…',
+    '/api/sites/server', { name: cur, server, branch: branch || '', worker });
     refreshPanel();
     if (!destroyed) { reloadInfo(); await loadFranken(); }
     if (r) say(server === 'frankenphp' ? (worker ? 'Running on FrankenPHP in worker mode' : 'Running on FrankenPHP') : 'Running on PHP-FPM');
   }
-  async function updateFranken() {
-    const tag = await jobResult('Updating FrankenPHP…', '/api/frankenphp/update', {});
-    frkLatest = '';
+  async function updateFranken(branch) {
+    const ids = await jobResult('Updating FrankenPHP…', '/api/frankenphp/update', { branch: branch || '' });
+    frkBuilds = null;
     refreshPanel();
     if (!destroyed) await loadFranken();
-    if (tag) say('FrankenPHP updated to ' + tag);
+    if (ids !== undefined) say(ids && ids.length ? 'FrankenPHP updated to ' + ids.join(', ') : 'FrankenPHP is up to date');
   }
 
   async function rename() {
