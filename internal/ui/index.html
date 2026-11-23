@@ -3020,6 +3020,12 @@ function frkIdLabel(id) {
   const m = /^(v[\d.]+)-php([\d.]+)$/.exec(String(id));
   return m ? 'PHP ' + m[2] + ' · ' + m[1] : String(id);
 }
+// frkBranchDesc orders PHP branches highest first, part by part
+// ("8.10" above "8.9", which parseFloat gets wrong).
+function frkBranchDesc(x, y) {
+  const a = String(x).split('.').map(Number), b = String(y).split('.').map(Number);
+  return ((b[0] || 0) - (a[0] || 0)) || ((b[1] || 0) - (a[1] || 0));
+}
 async function loadFrankenCard() {
   try {
     frkBuilds = await api('/api/frankenphp/builds', {}, 20000);
@@ -3038,7 +3044,7 @@ function renderFrankenCard() {
   const sel = $('frk-branch');
   const keep = sel.value;
   const todo = (d.available || []).filter(a => !installed.some(b => b.branch === a.branch))
-    .sort((a, b) => parseFloat(b.branch) - parseFloat(a.branch));
+    .sort((a, b) => frkBranchDesc(a.branch, b.branch));
   sel.innerHTML = todo.length
     ? todo.map(a => `<option value="${esc(a.branch)}">PHP ${esc(a.branch)} · FrankenPHP ${esc(a.tag)}</option>`).join('')
     : `<option value="">${(d.available || []).length ? 'Every published version is installed' : 'No builds to install'}</option>`;

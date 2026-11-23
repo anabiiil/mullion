@@ -4869,7 +4869,13 @@
     const out = [];
     ((frkBuilds && frkBuilds.installed) || []).forEach(b => { if (b.branch && !out.includes(b.branch)) out.push(b.branch); });
     if (frkOn() && frk.branch && !out.includes(frk.branch)) out.push(frk.branch);
-    return out.sort((x, y) => parseFloat(y) - parseFloat(x));
+    return out.sort(frkBranchDesc);
+  }
+  // frkBranchDesc orders PHP branches highest first, part by part
+  // ("8.10" above "8.9", which parseFloat gets wrong).
+  function frkBranchDesc(x, y) {
+    const a = String(x).split('.').map(Number), b = String(y).split('.').map(Number);
+    return ((b[0] || 0) - (a[0] || 0)) || ((b[1] || 0) - (a[1] || 0));
   }
   function frkValue() {
     if (!frkOn()) return 'fpm';
