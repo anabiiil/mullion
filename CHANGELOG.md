@@ -26,6 +26,16 @@ All notable changes to Mullion. Versions follow [semantic versioning](https://se
   FrankenPHP can't be set up for a new site, the site is linked on
   PHP-FPM and Mullion says why.
 
+### Fixed
+
+- **pnpm dev servers (Nuxt…) seen as "did not open a port within 2
+  minutes"** although they were running. pnpm starts the script in a
+  process group of its own, which Mullion didn't look in. Every Apply
+  waited the full 2 minutes, which also delayed waking other sites, and
+  stopping left the server running.
+- **502 when coming back to a sleeping frontend site**: the dev server
+  was stopped before the domain switched to the "Starting…" page.
+
 ## 2.6.0 — 2026-11-22
 
 ### Added
