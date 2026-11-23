@@ -138,6 +138,12 @@ func newerBuild(tagA, phpA, tagB, phpB string) bool {
 	return newerTag(tagA, tagB)
 }
 
+// NewerBuild reports whether the build (tagA, phpA) is newer than (tagB,
+// phpB): the higher PHP patch wins, then the higher tag.
+func NewerBuild(tagA, phpA, tagB, phpB string) bool {
+	return newerBuild(tagA, phpA, tagB, phpB)
+}
+
 // newerID orders install ids: the higher tag first, then the higher PHP
 // (an official release, with no PHP in its id, last).
 func newerID(a, b string) bool {

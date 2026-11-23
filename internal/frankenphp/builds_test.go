@@ -3,6 +3,7 @@ package frankenphp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -232,5 +233,25 @@ func TestInstallUsesID(t *testing.T) {
 	}
 	if err := Remove(paths, rel.ID); err != nil || len(Installed(paths)) != 0 {
 		t.Fatalf("Remove by id: %v, %v", err, Installed(paths))
+	}
+}
+
+// The app tells "this platform has no build" apart from a network error.
+func TestUnsupportedPlatformIsErrUnsupported(t *testing.T) {
+	for _, p := range [][2]string{{"darwin", "amd64"}, {"linux", "amd64"}} {
+		_, err := available(context.Background(), p[0], p[1])
+		if !errors.Is(err, ErrUnsupported) {
+			t.Errorf("%s/%s: err = %v, want ErrUnsupported", p[0], p[1], err)
+		}
+	}
+	if _, err := available(context.Background(), "darwin", "amd64"); err == nil ||
+		err.Error() != "FrankenPHP has no build for Intel Macs — keep this site on PHP-FPM" {
+		t.Errorf("Intel message changed: %v", err)
+	}
+}
+
+func TestNewerBuildExported(t *testing.T) {
+	if !NewerBuild("v1.14.0", "8.4.27", "v1.15.0", "8.4.26") || NewerBuild("v1.14.0", "8.4.26", "v1.14.0", "8.4.26") {
+		t.Error("NewerBuild ordering")
 	}
 }

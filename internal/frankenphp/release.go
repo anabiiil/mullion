@@ -7,6 +7,7 @@ package frankenphp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"runtime"
@@ -48,12 +49,23 @@ func assetName(goos, goarch string) (string, error) {
 	case goos == "darwin" && goarch == "arm64":
 		return "frankenphp-mac-arm64", nil
 	case goos == "darwin":
-		return "", fmt.Errorf("FrankenPHP has no build for Intel Macs — keep this site on PHP-FPM")
+		return "", unsupportedError("FrankenPHP has no build for Intel Macs — keep this site on PHP-FPM")
 	case goos == "windows" && goarch == "amd64":
 		return "frankenphp-windows-x86_64.zip", nil
 	}
-	return "", fmt.Errorf("FrankenPHP builds are not available for %s/%s through Mullion", goos, goarch)
+	return "", unsupportedError(fmt.Sprintf("FrankenPHP builds are not available for %s/%s through Mullion", goos, goarch))
 }
+
+// ErrUnsupported matches (errors.Is) the error of a platform FrankenPHP
+// has no build for, as opposed to a network or GitHub failure.
+var ErrUnsupported = errors.New("FrankenPHP is not available on this platform")
+
+// unsupportedError keeps assetName's own message while matching
+// ErrUnsupported.
+type unsupportedError string
+
+func (e unsupportedError) Error() string        { return string(e) }
+func (e unsupportedError) Is(target error) bool { return target == ErrUnsupported }
 
 type ghRelease struct {
 	Tag        string `json:"tag_name"`

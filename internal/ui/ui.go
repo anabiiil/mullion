@@ -1774,7 +1774,7 @@ func registerFranken(api apiRegistrar) {
 			a2.Progress = setStatus
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 			defer cancel()
-			if err := a2.SetSiteServer(ctx, in.Name, in.Server, in.Worker, setStatus); err != nil {
+			if err := a2.SetSiteServer(ctx, in.Name, in.Server, "", in.Worker, setStatus); err != nil {
 				return nil, err
 			}
 			return "ok", nil // a non-empty result tells the page it worked
@@ -1827,6 +1827,10 @@ func registerFranken(api apiRegistrar) {
 		return map[string]string{"latest": rel.Tag}, nil
 	})
 	api("/api/frankenphp/update", func(a *app.App, r *http.Request) (any, error) {
+		var in struct{ Branch string }
+		if err := decodeJSON(r, &in); err != nil {
+			return nil, err
+		}
 		id, err := jobs.startInstall(func(setStatus func(string)) (any, error) {
 			a2, err := app.New()
 			if err != nil {
@@ -1835,7 +1839,7 @@ func registerFranken(api apiRegistrar) {
 			a2.Progress = setStatus
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 			defer cancel()
-			return a2.UpdateFranken(ctx, setStatus)
+			return a2.UpdateFranken(ctx, in.Branch, setStatus)
 		})
 		if err != nil {
 			return nil, err

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"pm/internal/caddy"
@@ -17,10 +18,10 @@ import (
 // The FrankenPHP hooks that download or start and stop real processes:
 // variables, so this package's tests swap in fakes and never spawn one.
 var (
-	ensureFranken  = frankenphp.Ensure
-	stopFranken    = frankenphp.Stop
-	latestFranken  = frankenphp.Latest
-	installFranken = frankenphp.Install
+	ensureFranken    = frankenphp.Ensure
+	stopFranken      = frankenphp.Stop
+	availableFranken = frankenphp.Available
+	installFranken   = frankenphp.Install
 )
 
 // frankenServer is the config value of a site on FrankenPHP.
@@ -31,9 +32,15 @@ var errOctaneMissing = errors.New("worker mode needs Laravel Octane — run: com
 
 // SetSiteServer switches a PHP site between the shared php-fpm ("" or
 // "fpm") and its own FrankenPHP server ("frankenphp"), worker mode
-// (Laravel Octane) included. The first switch installs the latest
-// FrankenPHP when none is installed yet.
-func (a *App) SetSiteServer(ctx context.Context, name, server string, worker bool, progress func(string)) error {
+// (Laravel Octane) included.
+//
+// FrankenPHP embeds its own PHP, so the build is picked by PHP branch
+// ("8.4"): branch, or else the build the site already runs, or else the
+// branch of the site's PHP. The newest installed build of the branch is
+// used, and the published one is installed when there is none. Choosing
+// another branch for a site on FrankenPHP stops its server and keeps its
+// port.
+func (a *App) SetSiteServer(ctx context.Context, name, server, branch string, worker bool, progress func(string)) error {
 	site := a.State.FindSite(name)
 	if site == nil {
 		return fmt.Errorf("no site named %q", name)
@@ -45,6 +52,9 @@ func (a *App) SetSiteServer(ctx context.Context, name, server string, worker boo
 	case "", "fpm", "php-fpm":
 		if worker {
 			return fmt.Errorf("worker mode is a FrankenPHP option — run: mullion server %s frankenphp --worker", site.Name)
+		}
+		if strings.TrimSpace(branch) != "" {
+			return fmt.Errorf("--php picks a FrankenPHP build — php-fpm sites use: mullion isolate")
 		}
 		stopFranken(a.Paths, site.Name)
 		site.Server = ""
@@ -58,30 +68,180 @@ func (a *App) SetSiteServer(ctx context.Context, name, server string, worker boo
 		return errOctaneMissing
 	}
 
-	if site.OnFranken() && site.Franken != nil && site.Franken.Tag != "" && site.Franken.Port > 0 {
-		site.Franken.Worker = worker // keep the pinned tag and the port
+	current := site.OnFranken() && site.Franken != nil && site.Franken.Tag != "" && site.Franken.Port > 0
+	if branch == "" && current {
+		site.Franken.Worker = worker // keep the pinned build and the port
 		return a.applyIfEnabled()
 	}
-	installed := frankenphp.Installed(a.Paths)
-	if len(installed) == 0 {
-		rel, err := latestFranken(ctx)
-		if err != nil {
-			return err
+	if branch == "" {
+		branch = frankenphp.Branch(a.SiteVersion(*site))
+		if branch == "" {
+			return fmt.Errorf("%s has no PHP version — choose one: mullion server %s frankenphp --php 8.4", site.Name, site.Name)
 		}
-		if err := installFranken(ctx, a.Paths, rel, progress); err != nil {
-			return err
-		}
-		if installed = frankenphp.Installed(a.Paths); len(installed) == 0 {
-			return fmt.Errorf("FrankenPHP %s did not install", rel.Tag)
-		}
+	}
+	branch, err := normalizeBranch(branch)
+	if err != nil {
+		return err
+	}
+	if current && a.frankenBranchOf(site.Franken.Tag) == branch {
+		site.Franken.Worker = worker
+		return a.applyIfEnabled()
+	}
+	id, err := a.InstallFrankenBranch(ctx, branch, progress)
+	if err != nil {
+		return err
+	}
+	if current {
+		stopFranken(a.Paths, site.Name) // it restarts on the new build
+		site.Franken.Tag, site.Franken.Worker = id, worker
+		return a.applyIfEnabled()
 	}
 	site.Server = frankenServer
 	site.Franken = &config.Franken{
-		Tag:    installed[0],
+		Tag:    id,
 		Worker: worker,
 		Port:   a.assignFrankenPort(site.Name),
 	}
 	return a.applyIfEnabled()
+}
+
+// normalizeBranch accepts "8.4" (or a full "8.4.27") and returns the
+// branch, refusing anything else.
+func normalizeBranch(b string) (string, error) {
+	b = strings.TrimSpace(b)
+	if full := frankenphp.Branch(b); full != "" {
+		return full, nil
+	}
+	if frankenphp.Branch(b+".0") == b {
+		return b, nil
+	}
+	return "", fmt.Errorf("%q is not a PHP version like 8.4", b)
+}
+
+// frankenBranchOf is the PHP branch of an installed build ("" when it
+// is not installed or its PHP is unknown).
+func (a *App) frankenBranchOf(id string) string {
+	for _, b := range frankenphp.InstalledBuilds(a.Paths) {
+		if b.ID == id {
+			return b.Branch
+		}
+	}
+	return ""
+}
+
+// bestFranken is the newest installed build of each PHP branch: the
+// higher PHP patch, then the higher tag, then a per-PHP folder over a
+// legacy one.
+func bestFranken(builds []frankenphp.InstalledBuild) map[string]frankenphp.InstalledBuild {
+	best := map[string]frankenphp.InstalledBuild{}
+	for _, b := range builds {
+		if b.Branch == "" {
+			continue
+		}
+		cur, ok := best[b.Branch]
+		if !ok || frankenphp.NewerBuild(b.Tag, b.PHP, cur.Tag, cur.PHP) ||
+			(b.PHP == cur.PHP && b.Tag == cur.Tag && cur.ID == cur.Tag && b.ID != b.Tag) {
+			best[b.Branch] = b
+		}
+	}
+	return best
+}
+
+// frankenUpdate reports whether the published build rel replaces the
+// installed build cur of the same branch: a higher PHP patch or tag, or
+// the same build for a legacy folder (named by tag only), which moves it
+// into the per-PHP scheme.
+func frankenUpdate(cur frankenphp.InstalledBuild, rel frankenphp.Release) bool {
+	if rel.ID == "" || rel.ID == cur.ID {
+		return false
+	}
+	if frankenphp.NewerBuild(rel.Tag, rel.PHP, cur.Tag, cur.PHP) {
+		return true
+	}
+	return cur.ID == cur.Tag && rel.PHP == cur.PHP && rel.Tag == cur.Tag
+}
+
+// releaseForBranch is the published build of a branch, if any.
+func releaseForBranch(rels []frankenphp.Release, branch string) (frankenphp.Release, bool) {
+	for _, r := range rels {
+		if frankenphp.Branch(r.PHP) == branch {
+			return r, true
+		}
+	}
+	return frankenphp.Release{}, false
+}
+
+// InstallFrankenBranch makes sure a FrankenPHP build of a PHP branch is
+// installed and returns its id: the newest installed one, or else the
+// published one, downloaded now.
+func (a *App) InstallFrankenBranch(ctx context.Context, branch string, progress func(string)) (string, error) {
+	branch, err := normalizeBranch(branch)
+	if err != nil {
+		return "", err
+	}
+	installed := frankenphp.InstalledBuilds(a.Paths)
+	if b, ok := bestFranken(installed)[branch]; ok {
+		return b.ID, nil
+	}
+	rels, err := availableFranken(ctx)
+	if err != nil {
+		return "", err
+	}
+	rel, ok := releaseForBranch(rels, branch)
+	if !ok {
+		set := map[string]bool{}
+		for _, b := range installed {
+			if b.Branch != "" {
+				set[b.Branch] = true
+			}
+		}
+		for _, r := range rels {
+			if br := frankenphp.Branch(r.PHP); br != "" {
+				set[br] = true
+			}
+		}
+		list := "none"
+		if len(set) > 0 {
+			list = strings.Join(sortBranches(set), ", ")
+		}
+		return "", fmt.Errorf("no FrankenPHP build for PHP %s on this computer — available: %s", branch, list)
+	}
+	if err := a.installFrankenRelease(ctx, rel, progress); err != nil {
+		return "", err
+	}
+	return rel.ID, nil
+}
+
+// installFrankenRelease downloads a build. Nothing should run a build
+// that isn't installed, but a leftover would hold the folder Install
+// replaces (Windows locks the exe), so its sites are stopped first.
+func (a *App) installFrankenRelease(ctx context.Context, rel frankenphp.Release, progress func(string)) error {
+	for _, s := range a.State.Sites {
+		if s.OnFranken() && s.Franken != nil && s.Franken.Tag == rel.ID {
+			stopFranken(a.Paths, s.Name)
+		}
+	}
+	if err := installFranken(ctx, a.Paths, rel, progress); err != nil {
+		return err
+	}
+	for _, id := range frankenphp.Installed(a.Paths) {
+		if id == rel.ID {
+			return nil
+		}
+	}
+	return fmt.Errorf("FrankenPHP %s did not install", rel.ID)
+}
+
+// sortBranches lists a set of PHP branches, highest first.
+func sortBranches(set map[string]bool) []string {
+	out := make([]string, 0, len(set))
+	for b := range set {
+		out = append(out, b)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return frankenphp.NewerBuild("v0.0.0", out[i]+".0", "v0.0.0", out[j]+".0")
+	})
+	return out
 }
 
 // assignFrankenPort picks a free FrankenPHP port for a site. Worker mode
@@ -113,63 +273,187 @@ func (a *App) usedFrankenPorts(except string) map[int]bool {
 	return used
 }
 
-// UpdateFranken installs the latest FrankenPHP release and moves every
-// FrankenPHP site onto it (their servers restart on the next Apply),
-// then deletes the releases no site uses any more. It returns the new
-// tag.
-func (a *App) UpdateFranken(ctx context.Context, progress func(string)) (string, error) {
-	rel, err := latestFranken(ctx)
+// UpdateFranken installs, for each installed PHP branch (or only
+// branch), the published build when it is newer than the installed one,
+// and moves that branch's FrankenPHP sites onto it (their servers
+// restart on the next Apply). Then the builds of the updated branches no
+// site uses any more are deleted. It returns the new build ids.
+func (a *App) UpdateFranken(ctx context.Context, branch string, progress func(string)) ([]string, error) {
+	installed := frankenphp.InstalledBuilds(a.Paths)
+	best := bestFranken(installed)
+	var branches []string
+	if branch != "" {
+		b, err := normalizeBranch(branch)
+		if err != nil {
+			return nil, err
+		}
+		if _, ok := best[b]; !ok {
+			return nil, fmt.Errorf("FrankenPHP for PHP %s is not installed — run: mullion frankenphp install %s", b, b)
+		}
+		branches = []string{b}
+	} else {
+		set := map[string]bool{}
+		for b := range best {
+			set[b] = true
+		}
+		branches = sortBranches(set)
+	}
+	if len(branches) == 0 {
+		return []string{}, nil
+	}
+	rels, err := availableFranken(ctx)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	have := false
-	for _, t := range frankenphp.Installed(a.Paths) {
-		have = have || t == rel.Tag
+	branchOf := map[string]string{}
+	for _, b := range installed {
+		branchOf[b.ID] = b.Branch
 	}
-	if !have {
-		// Nothing should run a tag that isn't installed, but a leftover
-		// would hold the folder Install replaces (Windows locks the exe).
-		for _, s := range a.State.Sites {
-			if s.OnFranken() && s.Franken != nil && s.Franken.Tag == rel.Tag {
-				stopFranken(a.Paths, s.Name)
-			}
-		}
-		if err := installFranken(ctx, a.Paths, rel, progress); err != nil {
-			return "", err
-		}
-	}
-	for i := range a.State.Sites {
-		s := &a.State.Sites[i]
-		if !s.OnFranken() || s.Franken == nil || s.Franken.Tag == rel.Tag {
+	ids := []string{}
+	for _, b := range branches {
+		rel, ok := releaseForBranch(rels, b)
+		if !ok || !frankenUpdate(best[b], rel) {
 			continue
 		}
-		stopFranken(a.Paths, s.Name)
-		s.Franken.Tag = rel.Tag
+		if err := a.installFrankenRelease(ctx, rel, progress); err != nil {
+			if len(ids) > 0 { // keep the branches already moved
+				if aerr := a.applyIfEnabled(); aerr == nil {
+					a.pruneFranken(ids)
+				}
+			}
+			return ids, err
+		}
+		ids = append(ids, rel.ID)
+		for i := range a.State.Sites {
+			s := &a.State.Sites[i]
+			if !s.OnFranken() || s.Franken == nil || s.Franken.Tag == rel.ID || branchOf[s.Franken.Tag] != b {
+				continue
+			}
+			stopFranken(a.Paths, s.Name)
+			s.Franken.Tag = rel.ID
+		}
+	}
+	if len(ids) == 0 {
+		return ids, nil
 	}
 	if err := a.applyIfEnabled(); err != nil {
-		return rel.Tag, err
+		return ids, err
 	}
-	a.pruneFranken(rel.Tag)
-	return rel.Tag, nil
+	a.pruneFranken(ids)
+	return ids, nil
 }
 
-// pruneFranken deletes installed FrankenPHP releases that no site is
-// pinned to, never keep (the one just installed). Each is about 200 MB.
-func (a *App) pruneFranken(keep string) {
-	used := map[string]bool{keep: true}
+// pruneFranken deletes the installed builds of the branches of keep (the
+// builds just installed) that no site is pinned to. Each is about 200 MB.
+// Other branches are left alone.
+func (a *App) pruneFranken(keep []string) {
+	used := map[string]bool{}
+	for _, id := range keep {
+		used[id] = true
+	}
 	for _, s := range a.State.Sites {
 		if s.Franken != nil && s.Franken.Tag != "" {
 			used[s.Franken.Tag] = true
 		}
 	}
-	for _, tag := range frankenphp.Installed(a.Paths) {
-		if used[tag] {
-			continue
-		}
-		if err := frankenphp.Remove(a.Paths, tag); err != nil {
-			fmt.Printf("warning: could not delete FrankenPHP %s: %v\n", tag, err)
+	builds := frankenphp.InstalledBuilds(a.Paths)
+	updated := map[string]bool{}
+	for _, b := range builds {
+		if used[b.ID] && b.Branch != "" {
+			for _, id := range keep {
+				if b.ID == id {
+					updated[b.Branch] = true
+				}
+			}
 		}
 	}
+	for _, b := range builds {
+		if used[b.ID] || !updated[b.Branch] {
+			continue
+		}
+		if err := frankenphp.Remove(a.Paths, b.ID); err != nil {
+			fmt.Printf("warning: could not delete FrankenPHP %s: %v\n", b.ID, err)
+		}
+	}
+}
+
+// UninstallFranken deletes an installed build no site runs on.
+func (a *App) UninstallFranken(id string) error {
+	found := false
+	for _, have := range frankenphp.Installed(a.Paths) {
+		found = found || have == id
+	}
+	if !found {
+		return fmt.Errorf("FrankenPHP %s is not installed", id)
+	}
+	var users []string
+	for _, s := range a.State.Sites {
+		if s.OnFranken() && s.Franken != nil && s.Franken.Tag == id {
+			users = append(users, s.Name)
+		}
+	}
+	if len(users) > 0 {
+		return fmt.Errorf("FrankenPHP %s is used by %s — switch them first", id, strings.Join(users, ", "))
+	}
+	return frankenphp.Remove(a.Paths, id)
+}
+
+// FrankenBuild is an installed FrankenPHP build, the sites on it and,
+// when a newer one of its branch is published, that build's id.
+type FrankenBuild struct {
+	ID     string   `json:"id"`
+	Tag    string   `json:"tag"`
+	PHP    string   `json:"php"`
+	Branch string   `json:"branch"`
+	Sites  []string `json:"sites"`
+	Update string   `json:"update,omitempty"`
+}
+
+// FrankenRelease is a published build: the newest of its PHP branch.
+type FrankenRelease struct {
+	Branch string `json:"branch"`
+	PHP    string `json:"php"`
+	Tag    string `json:"tag"`
+	ID     string `json:"id"`
+}
+
+// FrankenBuilds is what is installed and what can be installed. Error
+// is the release lookup's failure (installed builds are still listed);
+// Supported is false only on a platform without FrankenPHP builds.
+type FrankenBuilds struct {
+	Installed []FrankenBuild   `json:"installed"`
+	Available []FrankenRelease `json:"available"`
+	Error     string           `json:"error,omitempty"`
+	Supported bool             `json:"supported"`
+}
+
+// FrankenBuilds lists the installed builds and the published ones.
+func (a *App) FrankenBuilds(ctx context.Context) FrankenBuilds {
+	out := FrankenBuilds{Installed: []FrankenBuild{}, Available: []FrankenRelease{}, Supported: true}
+	rels, err := availableFranken(ctx)
+	if err != nil {
+		out.Error = err.Error()
+		out.Supported = !errors.Is(err, frankenphp.ErrUnsupported)
+	}
+	for _, r := range rels {
+		out.Available = append(out.Available, FrankenRelease{Branch: frankenphp.Branch(r.PHP), PHP: r.PHP, Tag: r.Tag, ID: r.ID})
+	}
+	installed := frankenphp.InstalledBuilds(a.Paths)
+	best := bestFranken(installed)
+	for _, b := range installed {
+		fb := FrankenBuild{ID: b.ID, Tag: b.Tag, PHP: b.PHP, Branch: b.Branch, Sites: []string{}}
+		for _, s := range a.State.Sites {
+			if s.OnFranken() && s.Franken != nil && s.Franken.Tag == b.ID {
+				fb.Sites = append(fb.Sites, s.Name)
+			}
+		}
+		if rel, ok := releaseForBranch(rels, b.Branch); ok && b.Branch != "" && rel.ID != b.ID &&
+			frankenUpdate(best[b.Branch], rel) {
+			fb.Update = rel.ID
+		}
+		out.Installed = append(out.Installed, fb)
+	}
+	return out
 }
 
 // frankenSiteConf is the site's FrankenPHP server configuration: what
@@ -222,7 +506,7 @@ func (a *App) EnsureFrankenServers() map[string]int {
 		}
 		bin := frankenphp.Binary(a.Paths, s.Franken.Tag)
 		if st, err := os.Stat(bin); err != nil || st.IsDir() {
-			fmt.Printf("warning: %s: FrankenPHP %s is not installed — run: mullion frankenphp update\n", s.Name, s.Franken.Tag)
+			fmt.Printf("warning: %s: FrankenPHP %s is not installed — run: mullion server %s frankenphp --php <version>\n", s.Name, s.Franken.Tag, s.Name)
 			continue
 		}
 		if !frankenphp.Running(a.Paths, s.Name) {
@@ -275,6 +559,7 @@ type FrankenInfo struct {
 	Running         bool     `json:"running"`
 	Tag             string   `json:"tag,omitempty"`
 	PHPVersion      string   `json:"phpVersion,omitempty"`
+	Branch          string   `json:"branch,omitempty"`
 	Log             string   `json:"log,omitempty"`
 	Installed       []string `json:"installed"`
 	Port            int      `json:"port,omitempty"`
@@ -308,6 +593,7 @@ func (a *App) FrankenInfo(name string) (FrankenInfo, error) {
 			if _, err := os.Stat(bin); err == nil {
 				// Cached at install: a panel load doesn't run the binary.
 				info.PHPVersion, _ = frankenphp.CachedPHPVersion(a.Paths, f.Tag)
+				info.Branch = frankenphp.Branch(info.PHPVersion)
 			}
 		}
 	}

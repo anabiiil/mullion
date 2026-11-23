@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -14,36 +16,75 @@ import (
 	"pm/internal/pmdir"
 )
 
-// frankenTestApp is a sandbox App with one fake installed FrankenPHP
-// tag, a global PHP for the php-fpm sites, and the process hooks
-// replaced so no test ever downloads or spawns a server.
-func frankenTestApp(t *testing.T) (*App, *[]string) {
+// frankenBareApp is a sandbox App with a global PHP for the php-fpm
+// sites, no FrankenPHP installed, and the hooks replaced so no test ever
+// downloads, looks up releases or spawns a server. Installs go through a
+// fake that seeds the build folder (binary and php-version).
+func frankenBareApp(t *testing.T) (*App, *[]string) {
 	t.Helper()
 	a := redisTestApp(t)
 	a.State.Config.GlobalPHP = "8.3.26"
-	bin := frankenphp.Binary(a.Paths, "v1.14.0")
-	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(bin, []byte("fake"), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	stopped := &[]string{}
-	oldEnsure, oldStop, oldLatest, oldInstall := ensureFranken, stopFranken, latestFranken, installFranken
+	oldEnsure, oldStop, oldAvail, oldInstall := ensureFranken, stopFranken, availableFranken, installFranken
 	t.Cleanup(func() {
-		ensureFranken, stopFranken, latestFranken, installFranken = oldEnsure, oldStop, oldLatest, oldInstall
+		ensureFranken, stopFranken, availableFranken, installFranken = oldEnsure, oldStop, oldAvail, oldInstall
 	})
 	ensureFranken = func(r frankenphp.Run) (int, error) { return r.Site.Port, nil }
 	stopFranken = func(_ pmdir.Paths, site string) { *stopped = append(*stopped, site) }
-	latestFranken = func(context.Context) (frankenphp.Release, error) {
+	availableFranken = func(context.Context) ([]frankenphp.Release, error) {
 		t.Fatal("unexpected FrankenPHP release lookup")
-		return frankenphp.Release{}, nil
+		return nil, nil
 	}
 	installFranken = func(context.Context, pmdir.Paths, frankenphp.Release, func(string)) error {
 		t.Fatal("unexpected FrankenPHP install")
 		return nil
 	}
 	return a, stopped
+}
+
+// frankenTestApp is frankenBareApp with the legacy v1.14.0 build
+// (PHP 8.3.26, the global PHP's branch) installed.
+func frankenTestApp(t *testing.T) (*App, *[]string) {
+	t.Helper()
+	a, stopped := frankenBareApp(t)
+	seedFranken(t, a.Paths, "v1.14.0", "8.3.26")
+	return a, stopped
+}
+
+// seedFranken fakes an installed build: a binary that is never run and
+// the php-version file, so nothing asks the binary for its PHP.
+func seedFranken(t *testing.T, p pmdir.Paths, id, php string) {
+	t.Helper()
+	bin := frankenphp.Binary(p, id)
+	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bin, []byte("fake"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(bin), "php-version"), []byte(php+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// fakeBuild is an Available build of a PHP version under a tag.
+func fakeBuild(tag, php string) frankenphp.Release {
+	return frankenphp.Release{Tag: tag, ID: frankenphp.BuildID(tag, php), PHP: php,
+		Asset: frankenphp.Asset{Name: "frankenphp-mac-arm64-php" + php, Digest: "sha256:00"}}
+}
+
+// fakeFrankenNet makes availableFranken return rels and installFranken
+// seed what it is asked to install; it returns the installed ids.
+func fakeFrankenNet(t *testing.T, rels ...frankenphp.Release) *[]string {
+	t.Helper()
+	installs := &[]string{}
+	availableFranken = func(context.Context) ([]frankenphp.Release, error) { return rels, nil }
+	installFranken = func(_ context.Context, p pmdir.Paths, rel frankenphp.Release, _ func(string)) error {
+		*installs = append(*installs, rel.ID)
+		seedFranken(t, p, rel.ID, rel.PHP)
+		return nil
+	}
+	return installs
 }
 
 func frankenCaddyfile(t *testing.T, a *App) string {
@@ -61,7 +102,7 @@ func frankenCaddyfile(t *testing.T, a *App) string {
 func TestSetSiteServerFranken(t *testing.T) {
 	a, _ := frankenTestApp(t)
 	addLaravelSite(t, a, "shop", "")
-	if err := a.SetSiteServer(context.Background(), "shop", "frankenphp", false, nil); err != nil {
+	if err := a.SetSiteServer(context.Background(), "shop", "frankenphp", "", false, nil); err != nil {
 		t.Fatal(err)
 	}
 	s := a.State.FindSite("shop")
@@ -92,10 +133,10 @@ func TestSwitchBackToFpm(t *testing.T) {
 	a, stopped := frankenTestApp(t)
 	addLaravelSite(t, a, "shop", "")
 	ctx := context.Background()
-	if err := a.SetSiteServer(ctx, "shop", "frankenphp", false, nil); err != nil {
+	if err := a.SetSiteServer(ctx, "shop", "frankenphp", "", false, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.SetSiteServer(ctx, "shop", "fpm", false, nil); err != nil {
+	if err := a.SetSiteServer(ctx, "shop", "fpm", "", false, nil); err != nil {
 		t.Fatal(err)
 	}
 	s := a.State.FindSite("shop")
@@ -114,7 +155,7 @@ func TestWorkerModeNeedsOctane(t *testing.T) {
 	a, _ := frankenTestApp(t)
 	dir := addLaravelSite(t, a, "shop", "")
 	ctx := context.Background()
-	err := a.SetSiteServer(ctx, "shop", "frankenphp", true, nil)
+	err := a.SetSiteServer(ctx, "shop", "frankenphp", "", true, nil)
 	if err == nil || err.Error() != "worker mode needs Laravel Octane — run: composer require laravel/octane" {
 		t.Fatalf("err = %v", err)
 	}
@@ -125,7 +166,7 @@ func TestWorkerModeNeedsOctane(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "composer.lock"), []byte(lock), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.SetSiteServer(ctx, "shop", "frankenphp", true, nil); err != nil {
+	if err := a.SetSiteServer(ctx, "shop", "frankenphp", "", true, nil); err != nil {
 		t.Fatal(err)
 	}
 	if s := a.State.FindSite("shop"); !s.OnFranken() || !s.Franken.Worker {
@@ -136,7 +177,7 @@ func TestWorkerModeNeedsOctane(t *testing.T) {
 func TestOnlyPHPSites(t *testing.T) {
 	a, _ := frankenTestApp(t)
 	a.State.AddSite(config.Site{Name: "web", Path: t.TempDir(), Kind: "node", DevPort: 5173})
-	err := a.SetSiteServer(context.Background(), "web", "frankenphp", false, nil)
+	err := a.SetSiteServer(context.Background(), "web", "frankenphp", "", false, nil)
 	if err == nil || err.Error() != "only PHP sites can run on FrankenPHP" {
 		t.Fatalf("err = %v", err)
 	}
@@ -150,7 +191,7 @@ func TestFrankenPortsAvoidCollisions(t *testing.T) {
 	a.State.AddSite(config.Site{Name: "octane", Path: t.TempDir(), Server: "frankenphp",
 		Franken: &config.Franken{Tag: "v1.14.0", Port: 43003, Worker: true}})
 	addLaravelSite(t, a, "shop", "")
-	if err := a.SetSiteServer(context.Background(), "shop", "frankenphp", false, nil); err != nil {
+	if err := a.SetSiteServer(context.Background(), "shop", "frankenphp", "", false, nil); err != nil {
 		t.Fatal(err)
 	}
 	// 44001 is a dev port, 44002 another FrankenPHP site's port and
@@ -161,7 +202,7 @@ func TestFrankenPortsAvoidCollisions(t *testing.T) {
 	// A new port whose own admin port (+1000) is taken is skipped too.
 	a.State.AddSite(config.Site{Name: "dev2", Path: t.TempDir(), Kind: "node", DevPort: 45005})
 	addLaravelSite(t, a, "blog", "")
-	if err := a.SetSiteServer(context.Background(), "blog", "frankenphp", false, nil); err != nil {
+	if err := a.SetSiteServer(context.Background(), "blog", "frankenphp", "", false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if p := a.State.FindSite("blog").Franken.Port; p != 44006 {
@@ -224,84 +265,13 @@ func TestEnsureFrankenStopsOrphans(t *testing.T) {
 func TestFrankenServerDownIs503(t *testing.T) {
 	a, _ := frankenTestApp(t)
 	addLaravelSite(t, a, "shop", "")
-	if err := a.SetSiteServer(context.Background(), "shop", "frankenphp", false, nil); err != nil {
+	if err := a.SetSiteServer(context.Background(), "shop", "frankenphp", "", false, nil); err != nil {
 		t.Fatal(err)
 	}
 	ensureFranken = func(frankenphp.Run) (int, error) { return 0, os.ErrDeadlineExceeded }
 	out := frankenCaddyfile(t, a)
 	if strings.Contains(out, "reverse_proxy 127.0.0.1:44") || !strings.Contains(out, "503") {
 		t.Errorf("a failed server should render the 503:\n%s", out)
-	}
-}
-
-func TestUpdateFrankenMovesSites(t *testing.T) {
-	a, stopped := frankenTestApp(t)
-	addLaravelSite(t, a, "shop", "")
-	if err := a.SetSiteServer(context.Background(), "shop", "frankenphp", false, nil); err != nil {
-		t.Fatal(err)
-	}
-	latestFranken = func(context.Context) (frankenphp.Release, error) {
-		return frankenphp.Release{Tag: "v1.15.0"}, nil
-	}
-	installed := false
-	installFranken = func(_ context.Context, p pmdir.Paths, rel frankenphp.Release, _ func(string)) error {
-		installed = true
-		bin := frankenphp.Binary(p, rel.Tag)
-		os.MkdirAll(filepath.Dir(bin), 0o755)
-		return os.WriteFile(bin, []byte("fake"), 0o755)
-	}
-	tag, err := a.UpdateFranken(context.Background(), nil)
-	if err != nil || tag != "v1.15.0" || !installed {
-		t.Fatalf("tag=%q err=%v installed=%v", tag, err, installed)
-	}
-	if s := a.State.FindSite("shop"); s.Franken.Tag != "v1.15.0" {
-		t.Errorf("tag = %q", s.Franken.Tag)
-	}
-	if len(*stopped) != 1 || (*stopped)[0] != "shop" {
-		t.Errorf("stopped = %v", *stopped)
-	}
-}
-
-// After an update, releases no site uses are deleted; the new one and
-// any still pinned stay.
-func TestUpdateFrankenPrunesUnusedTags(t *testing.T) {
-	a, _ := frankenTestApp(t) // v1.14.0 installed
-	seed := func(tag string) {
-		bin := frankenphp.Binary(a.Paths, tag)
-		os.MkdirAll(filepath.Dir(bin), 0o755)
-		os.WriteFile(bin, []byte("fake"), 0o755)
-	}
-	seed("v1.12.0") // still pinned by "old" below
-	seed("v1.13.0") // used by nobody
-	addLaravelSite(t, a, "shop", "")
-	if err := a.SetSiteServer(context.Background(), "shop", "frankenphp", false, nil); err != nil {
-		t.Fatal(err)
-	}
-	// A site that keeps a pinned tag UpdateFranken doesn't move it off
-	// (it isn't on FrankenPHP): the tag must survive.
-	addLaravelSite(t, a, "old", "")
-	a.State.FindSite("old").Franken = &config.Franken{Tag: "v1.12.0", Port: 44100}
-
-	latestFranken = func(context.Context) (frankenphp.Release, error) {
-		return frankenphp.Release{Tag: "v1.15.0"}, nil
-	}
-	installFranken = func(_ context.Context, p pmdir.Paths, rel frankenphp.Release, _ func(string)) error {
-		seed(rel.Tag)
-		return nil
-	}
-	if _, err := a.UpdateFranken(context.Background(), nil); err != nil {
-		t.Fatal(err)
-	}
-	if got := strings.Join(frankenphp.Installed(a.Paths), ","); got != "v1.15.0,v1.12.0" {
-		t.Fatalf("installed after update = %s, want v1.15.0,v1.12.0", got)
-	}
-
-	// Updating again when the latest is already installed keeps it.
-	if _, err := a.UpdateFranken(context.Background(), nil); err != nil {
-		t.Fatal(err)
-	}
-	if got := strings.Join(frankenphp.Installed(a.Paths), ","); !strings.HasPrefix(got, "v1.15.0") {
-		t.Fatalf("installed = %s", got)
 	}
 }
 
@@ -312,13 +282,250 @@ func TestFrankenInfo(t *testing.T) {
 	if err != nil || info.Server != "fpm" || len(info.Installed) != 1 {
 		t.Fatalf("info = %+v %v", info, err)
 	}
-	if err := a.SetSiteServer(context.Background(), "shop", "frankenphp", false, nil); err != nil {
+	if err := a.SetSiteServer(context.Background(), "shop", "frankenphp", "", false, nil); err != nil {
 		t.Fatal(err)
 	}
-	// The fake binary can't report a PHP version; that is left empty.
 	info, err = a.FrankenInfo("shop")
 	if err != nil || info.Server != "frankenphp" || info.Tag != "v1.14.0" || info.Port < 44001 || info.Running ||
-		!strings.HasSuffix(info.Log, "franken-shop.log") {
+		info.PHPVersion != "8.3.26" || info.Branch != "8.3" || !strings.HasSuffix(info.Log, "franken-shop.log") {
 		t.Fatalf("info = %+v %v", info, err)
+	}
+}
+
+// The site runs the FrankenPHP build of its own PHP branch.
+func TestSetSiteServerUsesSitePHPBranch(t *testing.T) {
+	a, _ := frankenBareApp(t)
+	a.State.Config.GlobalPHP = "8.3.30"
+	installs := fakeFrankenNet(t, fakeBuild("v1.14.0", "8.6.0"), fakeBuild("v1.14.0", "8.3.30"))
+	addLaravelSite(t, a, "shop", "")
+	if err := a.SetSiteServer(context.Background(), "shop", "frankenphp", "", false, nil); err != nil {
+		t.Fatal(err)
+	}
+	s := a.State.FindSite("shop")
+	if s.Franken == nil || s.Franken.Tag != "v1.14.0-php8.3.30" || s.Franken.Port < 44001 {
+		t.Fatalf("franken = %+v", s.Franken)
+	}
+	if strings.Join(*installs, ",") != "v1.14.0-php8.3.30" {
+		t.Errorf("installs = %v", *installs)
+	}
+	// A second site of the branch reuses the installed build.
+	addLaravelSite(t, a, "blog", "")
+	if err := a.SetSiteServer(context.Background(), "blog", "frankenphp", "", false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.State.FindSite("blog").Franken.Tag; got != "v1.14.0-php8.3.30" || len(*installs) != 1 {
+		t.Errorf("blog tag = %q, installs = %v", got, *installs)
+	}
+}
+
+// No build of the site's branch anywhere: a clear error, still on fpm.
+func TestSetSiteServerMissingBranch(t *testing.T) {
+	a, _ := frankenTestApp(t) // 8.3 installed
+	fakeFrankenNet(t, fakeBuild("v1.14.0", "8.6.0"), fakeBuild("v1.14.0", "8.4.27"))
+	addLaravelSite(t, a, "shop", "")
+	a.State.FindSite("shop").PHP = "8.1.33"
+	err := a.SetSiteServer(context.Background(), "shop", "frankenphp", "", false, nil)
+	if err == nil || !strings.Contains(err.Error(), "no FrankenPHP build for PHP 8.1 on this computer") ||
+		!strings.Contains(err.Error(), "available: 8.6, 8.4, 8.3") {
+		t.Fatalf("err = %v", err)
+	}
+	if s := a.State.FindSite("shop"); s.OnFranken() || s.Franken != nil {
+		t.Errorf("site changed: %+v", s)
+	}
+}
+
+// --php picks another branch: the server stops, the build changes, the
+// port stays.
+func TestSetSiteServerSwitchBranchKeepsPort(t *testing.T) {
+	a, stopped := frankenTestApp(t) // 8.3 installed
+	installs := fakeFrankenNet(t, fakeBuild("v1.14.0", "8.4.27"))
+	addLaravelSite(t, a, "shop", "")
+	ctx := context.Background()
+	if err := a.SetSiteServer(ctx, "shop", "frankenphp", "", false, nil); err != nil {
+		t.Fatal(err)
+	}
+	port := a.State.FindSite("shop").Franken.Port
+	// The same branch again keeps everything.
+	if err := a.SetSiteServer(ctx, "shop", "frankenphp", "8.3", false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(*stopped) != 0 || len(*installs) != 0 {
+		t.Fatalf("same branch: stopped = %v, installs = %v", *stopped, *installs)
+	}
+	if err := a.SetSiteServer(ctx, "shop", "frankenphp", "8.4", false, nil); err != nil {
+		t.Fatal(err)
+	}
+	f := a.State.FindSite("shop").Franken
+	if f.Tag != "v1.14.0-php8.4.27" || f.Port != port {
+		t.Errorf("franken = %+v, want the 8.4 build on port %d", f, port)
+	}
+	if strings.Join(*stopped, ",") != "shop" {
+		t.Errorf("stopped = %v", *stopped)
+	}
+	// Without --php an existing FrankenPHP site keeps its build.
+	if err := a.SetSiteServer(ctx, "shop", "frankenphp", "", false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.State.FindSite("shop").Franken.Tag; got != "v1.14.0-php8.4.27" {
+		t.Errorf("tag = %q", got)
+	}
+}
+
+func TestUpdateFrankenPerBranch(t *testing.T) {
+	a, stopped := frankenBareApp(t)
+	seedFranken(t, a.Paths, "v1.14.0-php8.4.26", "8.4.26")
+	seedFranken(t, a.Paths, "v1.14.0-php8.3.30", "8.3.30")
+	addLaravelSite(t, a, "shop", "")
+	a.State.FindSite("shop").Server = "frankenphp"
+	a.State.FindSite("shop").Franken = &config.Franken{Tag: "v1.14.0-php8.4.26", Port: 44001}
+	installs := fakeFrankenNet(t, fakeBuild("v1.14.0", "8.4.27"), fakeBuild("v1.14.0", "8.3.30"))
+	ids, err := a.UpdateFranken(context.Background(), "", nil)
+	if err != nil || strings.Join(ids, ",") != "v1.14.0-php8.4.27" {
+		t.Fatalf("ids = %v, err = %v", ids, err)
+	}
+	if strings.Join(*installs, ",") != "v1.14.0-php8.4.27" {
+		t.Errorf("installs = %v", *installs)
+	}
+	if f := a.State.FindSite("shop").Franken; f.Tag != "v1.14.0-php8.4.27" || f.Port != 44001 {
+		t.Errorf("franken = %+v", f)
+	}
+	if strings.Join(*stopped, ",") != "shop" {
+		t.Errorf("stopped = %v", *stopped)
+	}
+	if got := strings.Join(frankenphp.Installed(a.Paths), ","); got != "v1.14.0-php8.4.27,v1.14.0-php8.3.30" {
+		t.Errorf("installed = %s", got)
+	}
+	// Nothing newer: no install, nothing returned.
+	ids, err = a.UpdateFranken(context.Background(), "8.4", nil)
+	if err != nil || len(ids) != 0 || len(*installs) != 1 {
+		t.Errorf("second update: ids = %v, err = %v, installs = %v", ids, err, *installs)
+	}
+	// A branch that isn't installed is refused.
+	if _, err := a.UpdateFranken(context.Background(), "8.6", nil); err == nil ||
+		!strings.Contains(err.Error(), "8.6") {
+		t.Errorf("uninstalled branch: err = %v", err)
+	}
+}
+
+// A v2.6.0 install (folder named by tag only) is listed with its PHP and
+// moves into the per-PHP scheme on update.
+func TestLegacyTagListedAndUpdated(t *testing.T) {
+	a, _ := frankenBareApp(t)
+	seedFranken(t, a.Paths, "v1.14.0", "8.6.0")
+	addLaravelSite(t, a, "shop", "")
+	a.State.FindSite("shop").Server = "frankenphp"
+	a.State.FindSite("shop").Franken = &config.Franken{Tag: "v1.14.0", Port: 44001}
+	fakeFrankenNet(t, fakeBuild("v1.14.0", "8.6.1"))
+
+	builds := a.FrankenBuilds(context.Background())
+	if len(builds.Installed) != 1 {
+		t.Fatalf("installed = %+v", builds.Installed)
+	}
+	b := builds.Installed[0]
+	if b.ID != "v1.14.0" || b.PHP != "8.6.0" || b.Branch != "8.6" || strings.Join(b.Sites, ",") != "shop" ||
+		b.Update != "v1.14.0-php8.6.1" {
+		t.Errorf("build = %+v", b)
+	}
+
+	ids, err := a.UpdateFranken(context.Background(), "8.6", nil)
+	if err != nil || strings.Join(ids, ",") != "v1.14.0-php8.6.1" {
+		t.Fatalf("ids = %v, err = %v", ids, err)
+	}
+	if got := a.State.FindSite("shop").Franken.Tag; got != "v1.14.0-php8.6.1" {
+		t.Errorf("tag = %q", got)
+	}
+	if got := strings.Join(frankenphp.Installed(a.Paths), ","); got != "v1.14.0-php8.6.1" {
+		t.Errorf("installed = %s, want the legacy folder gone", got)
+	}
+}
+
+// The same PHP and tag as a legacy folder is still a migration.
+func TestLegacySamePHPMigrates(t *testing.T) {
+	a, _ := frankenBareApp(t)
+	seedFranken(t, a.Paths, "v1.14.0", "8.6.0")
+	fakeFrankenNet(t, fakeBuild("v1.14.0", "8.6.0"))
+	ids, err := a.UpdateFranken(context.Background(), "", nil)
+	if err != nil || strings.Join(ids, ",") != "v1.14.0-php8.6.0" {
+		t.Fatalf("ids = %v, err = %v", ids, err)
+	}
+	if got := strings.Join(frankenphp.Installed(a.Paths), ","); got != "v1.14.0-php8.6.0" {
+		t.Errorf("installed = %s", got)
+	}
+}
+
+func TestUninstallFrankenRefusedWhileUsed(t *testing.T) {
+	a, _ := frankenTestApp(t)
+	addLaravelSite(t, a, "shop", "")
+	addLaravelSite(t, a, "blog", "")
+	ctx := context.Background()
+	for _, n := range []string{"blog", "shop"} {
+		if err := a.SetSiteServer(ctx, n, "frankenphp", "", false, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := a.UninstallFranken("v1.14.0")
+	if err == nil || err.Error() != "FrankenPHP v1.14.0 is used by blog, shop — switch them first" {
+		t.Fatalf("err = %v", err)
+	}
+	if len(frankenphp.Installed(a.Paths)) != 1 {
+		t.Fatal("a refused uninstall removed the build")
+	}
+	for _, n := range []string{"blog", "shop"} {
+		if err := a.SetSiteServer(ctx, n, "fpm", "", false, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.UninstallFranken("v1.14.0"); err != nil {
+		t.Fatal(err)
+	}
+	if len(frankenphp.Installed(a.Paths)) != 0 {
+		t.Error("build still installed")
+	}
+	if err := a.UninstallFranken("v1.14.0"); err == nil {
+		t.Error("uninstalling a missing build should fail")
+	}
+	if err := a.UninstallFranken("../x"); err == nil {
+		t.Error("a path is not a build id")
+	}
+}
+
+func TestFrankenBuildsOfflineStillListsInstalled(t *testing.T) {
+	a, _ := frankenTestApp(t)
+	availableFranken = func(context.Context) ([]frankenphp.Release, error) {
+		return nil, errors.New("checking for FrankenPHP releases: offline")
+	}
+	b := a.FrankenBuilds(context.Background())
+	if len(b.Installed) != 1 || b.Installed[0].ID != "v1.14.0" || b.Installed[0].Sites == nil {
+		t.Errorf("installed = %+v", b.Installed)
+	}
+	if !strings.Contains(b.Error, "offline") || !b.Supported || b.Available == nil {
+		t.Errorf("builds = %+v", b)
+	}
+	// An unsupported platform is not a network error.
+	availableFranken = func(context.Context) ([]frankenphp.Release, error) {
+		return nil, fmt.Errorf("probe: %w", frankenphp.ErrUnsupported)
+	}
+	if b := a.FrankenBuilds(context.Background()); b.Supported || b.Error == "" {
+		t.Errorf("unsupported: %+v", b)
+	}
+}
+
+func TestInstallFrankenBranch(t *testing.T) {
+	a, _ := frankenTestApp(t) // 8.3 installed
+	installs := fakeFrankenNet(t, fakeBuild("v1.14.0", "8.4.27"))
+	id, err := a.InstallFrankenBranch(context.Background(), "8.4", nil)
+	if err != nil || id != "v1.14.0-php8.4.27" {
+		t.Fatalf("id = %q, err = %v", id, err)
+	}
+	// Installed already: nothing downloaded.
+	if id, err := a.InstallFrankenBranch(context.Background(), "8.3", nil); err != nil || id != "v1.14.0" || len(*installs) != 1 {
+		t.Errorf("id = %q, err = %v, installs = %v", id, err, *installs)
+	}
+	if _, err := a.InstallFrankenBranch(context.Background(), "8.1", nil); err == nil ||
+		!strings.Contains(err.Error(), "no FrankenPHP build for PHP 8.1") {
+		t.Errorf("err = %v", err)
+	}
+	if _, err := a.InstallFrankenBranch(context.Background(), "../8", nil); err == nil {
+		t.Error("a bad branch should be refused")
 	}
 }
