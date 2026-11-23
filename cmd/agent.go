@@ -113,7 +113,7 @@ var agentCmd = &cobra.Command{
 				if err != nil {
 					continue
 				}
-				changed := false
+				var sleeping []string
 				for i := range a.State.Sites {
 					site := &a.State.Sites[i]
 					if site.Kind != "node" || site.Mode == "build" || site.DevPaused {
@@ -146,12 +146,17 @@ var agentCmd = &cobra.Command{
 					}
 					fmt.Printf("idle: stopping %s after %s of inactivity\n", site.Name, limit)
 					site.DevPaused = true
-					devserver.Stop(a.Paths, site.Name)
-					changed = true
+					sleeping = append(sleeping, site.Name)
 				}
-				if changed {
+				if len(sleeping) > 0 {
+					// Point the domains at the wake page first, then stop the
+					// servers: stopping first left the old proxy target dead
+					// until Apply finished, and an open tab got a 502.
 					if err := a.Apply(); err != nil {
 						fmt.Println("idle:", err)
+					}
+					for _, name := range sleeping {
+						devserver.Stop(a.Paths, name)
 					}
 				}
 			}
