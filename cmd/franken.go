@@ -12,10 +12,11 @@ import (
 var (
 	serverWorker bool
 	serverPHP    string
+	serverSetDef bool
 )
 
 var serverCmd = &cobra.Command{
-	Use:   "server <site> [fpm|frankenphp]",
+	Use:   "server <site> [fpm|frankenphp]\n  mullion server --default [fpm|frankenphp]",
 	Short: "Choose what runs a PHP site: the shared php-fpm or its own FrankenPHP server",
 	Long: `Runs a PHP site on the shared php-fpm (the default) or on its own
 FrankenPHP server behind Mullion's Caddy. FrankenPHP embeds its own PHP:
@@ -23,10 +24,21 @@ the site gets the FrankenPHP build of its PHP version (--php 8.4 picks
 another), downloaded the first time it is needed. --worker runs Laravel
 Octane's FrankenPHP worker mode (needs laravel/octane in the project).
 
-With only a site, prints which server runs it.`,
-	Args: cobra.RangeArgs(1, 2),
+With only a site, prints which server runs it.
+
+--default chooses the server newly linked PHP sites get (sites linked
+already keep theirs); with no value it prints the current default. If
+FrankenPHP can't be set up for a new site (no build for its PHP version,
+offline), the site stays on php-fpm and linking says why.`,
+	Args: cobra.RangeArgs(0, 2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		a := mustApp()
+		if serverSetDef {
+			return defaultServerCmd(a, args)
+		}
+		if len(args) == 0 {
+			return cmd.Help()
+		}
 		name := slugify(args[0])
 		site := a.State.FindSite(name)
 		if site == nil {
@@ -54,6 +66,24 @@ With only a site, prints which server runs it.`,
 		}
 		return nil
 	},
+}
+
+// defaultServerCmd prints (no value) or sets the server new PHP sites get.
+func defaultServerCmd(a *app.App, args []string) error {
+	if len(args) > 1 || serverWorker || serverPHP != "" {
+		return fmt.Errorf("usage: mullion server --default [fpm|frankenphp]")
+	}
+	if len(args) == 1 {
+		if err := a.SetDefaultServer(args[0]); err != nil {
+			return err
+		}
+	}
+	if a.State.Config.DefaultServer == "frankenphp" {
+		fmt.Println("New PHP sites run on FrankenPHP (sites linked already keep theirs).")
+	} else {
+		fmt.Println("New PHP sites run on php-fpm.")
+	}
+	return nil
 }
 
 func serverStatus(a *app.App, name string) error {
@@ -192,6 +222,7 @@ var frankenUninstallCmd = &cobra.Command{
 
 func init() {
 	serverCmd.Flags().BoolVar(&serverWorker, "worker", false, "run Laravel Octane's FrankenPHP worker mode")
+	serverCmd.Flags().BoolVar(&serverSetDef, "default", false, "show or set the server newly linked PHP sites get")
 	serverCmd.Flags().StringVar(&serverPHP, "php", "", "FrankenPHP's PHP version (8.4); defaults to the site's")
 	frankenCmd.AddCommand(frankenListCmd, frankenInstallCmd, frankenUpdateCmd, frankenUninstallCmd)
 	rootCmd.AddCommand(serverCmd, frankenCmd)

@@ -26,6 +26,9 @@ func Slugify(name string) string {
 }
 
 type Config struct {
+	// DefaultServer is what newly linked PHP sites run on: "" (php-fpm)
+	// or "frankenphp". Sites linked before keep their server.
+	DefaultServer string `json:"defaultServer,omitempty"`
 	// TLD is the domain suffix appended to linked sites (default "test").
 	TLD string `json:"tld"`
 	// GlobalPHP is the full version (e.g. "8.3.26") the `current` junction points at.
@@ -206,8 +209,10 @@ type Site struct {
 
 // Franken configures a site's own FrankenPHP server.
 type Franken struct {
-	// Tag is the installed FrankenPHP release the site runs on, pinned
-	// at switch time; only `mullion frankenphp update` moves it.
+	// Tag is the id of the installed FrankenPHP build the site runs on
+	// ("v1.14.0" for a legacy folder, "v1.14.0-php8.4.27" for a per-PHP
+	// one), pinned at switch time: only SetSiteServer and
+	// `mullion frankenphp update` change it.
 	Tag string `json:"tag"`
 	// Worker runs Laravel Octane's FrankenPHP worker mode.
 	Worker bool `json:"worker,omitempty"`

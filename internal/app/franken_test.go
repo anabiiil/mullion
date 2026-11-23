@@ -14,6 +14,7 @@ import (
 	"pm/internal/config"
 	"pm/internal/frankenphp"
 	"pm/internal/pmdir"
+	"pm/internal/redisadmin"
 )
 
 // frankenBareApp is a sandbox App with a global PHP for the php-fpm
@@ -527,5 +528,184 @@ func TestInstallFrankenBranch(t *testing.T) {
 	}
 	if _, err := a.InstallFrankenBranch(context.Background(), "../8", nil); err == nil {
 		t.Error("a bad branch should be refused")
+	}
+}
+
+func TestSetDefaultServerValidates(t *testing.T) {
+	a, _ := frankenBareApp(t)
+	for in, want := range map[string]string{
+		"": "", "fpm": "", "php-fpm": "", "FPM": "", " frankenphp ": "frankenphp", "FrankenPHP": "frankenphp",
+	} {
+		if err := a.SetDefaultServer(in); err != nil {
+			t.Fatalf("SetDefaultServer(%q) = %v", in, err)
+		}
+		if got := a.State.Config.DefaultServer; got != want {
+			t.Errorf("SetDefaultServer(%q): stored %q, want %q", in, got, want)
+		}
+	}
+	if err := a.SetDefaultServer("nginx"); err == nil {
+		t.Error("an unknown server should be refused")
+	}
+	if a.State.Config.DefaultServer != "frankenphp" {
+		t.Errorf("a refused value changed the setting: %q", a.State.Config.DefaultServer)
+	}
+	// It is saved: a reload sees it.
+	st, err := config.Load(a.Paths)
+	if err != nil || st.Config.DefaultServer != "frankenphp" {
+		t.Errorf("reloaded default = %q, err = %v", st.Config.DefaultServer, err)
+	}
+}
+
+// A failed FrankenPHP setup never blocks linking: the site stays on
+// php-fpm and the note says why.
+func TestLinkDefaultFrankenFallsBack(t *testing.T) {
+	a, _ := frankenBareApp(t)
+	if err := a.SetDefaultServer("frankenphp"); err != nil {
+		t.Fatal(err)
+	}
+	availableFranken = func(context.Context) ([]frankenphp.Release, error) {
+		return nil, errors.New("checking for FrankenPHP releases: offline")
+	}
+	addLaravelSite(t, a, "shop", "")
+	note := a.ApplyDefaultServer(context.Background(), "shop", nil)
+	if !strings.HasPrefix(note, "kept on PHP-FPM: ") || !strings.Contains(note, "offline") {
+		t.Fatalf("note = %q", note)
+	}
+	if s := a.State.FindSite("shop"); s.Server != "" || s.Franken != nil {
+		t.Errorf("site changed: %+v", s)
+	}
+}
+
+func TestLinkDefaultFrankenUsesSiteBranch(t *testing.T) {
+	a, _ := frankenBareApp(t)
+	a.State.Config.GlobalPHP = "8.3.30"
+	installs := fakeFrankenNet(t, fakeBuild("v1.14.0", "8.6.0"), fakeBuild("v1.14.0", "8.3.30"), fakeBuild("v1.14.0", "8.4.27"))
+	if err := a.SetDefaultServer("frankenphp"); err != nil {
+		t.Fatal(err)
+	}
+	addLaravelSite(t, a, "shop", "")
+	if note := a.ApplyDefaultServer(context.Background(), "shop", nil); note != "" {
+		t.Fatalf("note = %q", note)
+	}
+	s := a.State.FindSite("shop")
+	if !s.OnFranken() || s.Franken == nil || s.Franken.Tag != "v1.14.0-php8.3.30" || s.Franken.Worker {
+		t.Fatalf("site = %+v franken = %+v", s, s.Franken)
+	}
+	if strings.Join(*installs, ",") != "v1.14.0-php8.3.30" {
+		t.Errorf("installs = %v", *installs)
+	}
+	// A site isolated on another PHP gets that branch.
+	addLaravelSite(t, a, "blog", "")
+	a.State.FindSite("blog").PHP = "8.4.27"
+	if note := a.ApplyDefaultServer(context.Background(), "blog", nil); note != "" {
+		t.Fatalf("note = %q", note)
+	}
+	if got := a.State.FindSite("blog").Franken.Tag; got != "v1.14.0-php8.4.27" {
+		t.Errorf("blog tag = %q", got)
+	}
+	// The change is saved, not only held in memory.
+	st, err := config.Load(a.Paths)
+	if err != nil || st.FindSite("shop") == nil || !st.FindSite("shop").OnFranken() {
+		t.Errorf("not saved: %v %+v", err, st.FindSite("shop"))
+	}
+}
+
+// With php-fpm as the default, and for sites that are not PHP, nothing
+// happens (and no release lookup).
+func TestApplyDefaultServerNoOps(t *testing.T) {
+	a, _ := frankenBareApp(t) // any lookup or install fails the test
+	addLaravelSite(t, a, "shop", "")
+	if note := a.ApplyDefaultServer(context.Background(), "shop", nil); note != "" {
+		t.Errorf("fpm default: note = %q", note)
+	}
+	if err := a.SetDefaultServer("frankenphp"); err != nil {
+		t.Fatal(err)
+	}
+	a.State.AddSite(config.Site{Name: "ui", Path: t.TempDir(), Kind: "node"})
+	if note := a.ApplyDefaultServer(context.Background(), "ui", nil); note != "" {
+		t.Errorf("node site: note = %q", note)
+	}
+	if note := a.ApplyDefaultServer(context.Background(), "missing", nil); note != "" {
+		t.Errorf("missing site: note = %q", note)
+	}
+	if s := a.State.FindSite("shop"); s.Server != "" {
+		t.Errorf("shop = %+v", s)
+	}
+}
+
+// The default is for sites the user links. A tool site linked by Mullion
+// (phpRedisAdmin here; phpMyAdmin, Adminer and mongo-express take the
+// same kind of path) stays on php-fpm.
+func TestDefaultServerNotAppliedToToolSites(t *testing.T) {
+	a, _ := frankenBareApp(t) // any lookup or install fails the test
+	a.State.Config.Redis = "8.10.2"
+	if err := a.SetDefaultServer("frankenphp"); err != nil {
+		t.Fatal(err)
+	}
+	dir := redisadmin.Dir(a.Paths)
+	for _, f := range []string{"index.php", "vendor/autoload.php"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, f)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, f), []byte("<?php"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := a.EnsureRedisAdmin(context.Background(), -1); err != nil {
+		t.Fatal(err)
+	}
+	s := a.State.FindSite(redisadmin.SiteName)
+	if s == nil || s.Server != "" || s.Franken != nil {
+		t.Fatalf("tool site = %+v", s)
+	}
+}
+
+// A site counts as using a build by its pin alone: uninstall refuses it
+// and prune keeps it, whatever its server field says.
+func TestFrankenUsePredicateIsThePin(t *testing.T) {
+	a, _ := frankenTestApp(t)
+	addLaravelSite(t, a, "shop", "")
+	a.State.FindSite("shop").Franken = &config.Franken{Tag: "v1.14.0", Port: 44001} // Server left ""
+	err := a.UninstallFranken("v1.14.0")
+	if err == nil || !strings.Contains(err.Error(), "used by shop") {
+		t.Fatalf("uninstall err = %v", err)
+	}
+	seedFranken(t, a.Paths, "v1.14.0-php8.3.30", "8.3.30")
+	a.pruneFranken([]string{"v1.14.0-php8.3.30"})
+	have := map[string]bool{}
+	for _, id := range frankenphp.Installed(a.Paths) {
+		have[id] = true
+	}
+	if !have["v1.14.0"] || !have["v1.14.0-php8.3.30"] {
+		t.Errorf("prune removed a pinned build: %v", have)
+	}
+}
+
+// A site left on an older build of its branch (a legacy folder beside
+// the per-PHP one) moves to the branch's best build, even when nothing
+// new is published; the build nobody uses is then pruned.
+func TestUpdateFrankenMovesSitesOffOlderBuilds(t *testing.T) {
+	a, stopped := frankenBareApp(t)
+	seedFranken(t, a.Paths, "v1.14.0", "8.6.0")
+	seedFranken(t, a.Paths, "v1.14.0-php8.6.0", "8.6.0")
+	addLaravelSite(t, a, "shop", "")
+	a.State.FindSite("shop").Server = "frankenphp"
+	a.State.FindSite("shop").Franken = &config.Franken{Tag: "v1.14.0", Port: 44001}
+	fakeFrankenNet(t, fakeBuild("v1.14.0", "8.6.0")) // already current
+	ids, err := a.UpdateFranken(context.Background(), "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 0 {
+		t.Errorf("ids = %v, nothing was installed", ids)
+	}
+	if f := a.State.FindSite("shop").Franken; f.Tag != "v1.14.0-php8.6.0" || f.Port != 44001 {
+		t.Errorf("franken = %+v", f)
+	}
+	if strings.Join(*stopped, ",") != "shop" {
+		t.Errorf("stopped = %v", *stopped)
+	}
+	if got := strings.Join(frankenphp.Installed(a.Paths), ","); got != "v1.14.0-php8.6.0" {
+		t.Errorf("installed = %s", got)
 	}
 }

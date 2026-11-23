@@ -105,6 +105,46 @@ func (a *App) SetSiteServer(ctx context.Context, name, server, branch string, wo
 	return a.applyIfEnabled()
 }
 
+// SetDefaultServer sets what newly linked PHP sites run on: "" or "fpm"
+// ("php-fpm") for the shared php-fpm, "frankenphp" for their own
+// FrankenPHP server. Sites linked already keep theirs.
+func (a *App) SetDefaultServer(server string) error {
+	switch strings.ToLower(strings.TrimSpace(server)) {
+	case "", "fpm", "php-fpm":
+		a.State.Config.DefaultServer = ""
+	case frankenServer:
+		a.State.Config.DefaultServer = frankenServer
+	default:
+		return errors.New("server must be fpm or frankenphp")
+	}
+	return a.State.Save()
+}
+
+// ApplyDefaultServer puts a site the user has just linked on the default
+// server. It only does something when that is FrankenPHP and the site is
+// PHP. Linking must not fail over it: when FrankenPHP cannot be set up
+// (no build for the site's PHP, offline, an Intel Mac) the site stays on
+// php-fpm and the note says why; it is "" when nothing needs saying.
+//
+// The caller applies afterwards, as it does for any new site, so the
+// switch only saves the state here.
+func (a *App) ApplyDefaultServer(ctx context.Context, name string, progress func(string)) (note string) {
+	if a.State.Config.DefaultServer != frankenServer {
+		return ""
+	}
+	site := a.State.FindSite(name)
+	if site == nil || !site.IsPHP() {
+		return ""
+	}
+	prev := a.skipApply
+	a.skipApply = true
+	defer func() { a.skipApply = prev }()
+	if err := a.SetSiteServer(ctx, name, frankenServer, "", false, progress); err != nil {
+		return "kept on PHP-FPM: " + err.Error()
+	}
+	return ""
+}
+
 // normalizeBranch accepts "8.4" (or a full "8.4.27") and returns the
 // branch, refusing anything else.
 func normalizeBranch(b string) (string, error) {
@@ -276,8 +316,10 @@ func (a *App) usedFrankenPorts(except string) map[int]bool {
 // UpdateFranken installs, for each installed PHP branch (or only
 // branch), the published build when it is newer than the installed one,
 // and moves that branch's FrankenPHP sites onto it (their servers
-// restart on the next Apply). Then the builds of the updated branches no
-// site uses any more are deleted. It returns the new build ids.
+// restart on the next Apply). Sites of the branch pinned to an older
+// build than the branch's best — also when nothing new is published —
+// move too. Then the builds of those branches no site uses any more are
+// deleted. It returns the ids of the builds installed now.
 func (a *App) UpdateFranken(ctx context.Context, branch string, progress func(string)) ([]string, error) {
 	installed := frankenphp.InstalledBuilds(a.Paths)
 	best := bestFranken(installed)
@@ -309,38 +351,54 @@ func (a *App) UpdateFranken(ctx context.Context, branch string, progress func(st
 	for _, b := range installed {
 		branchOf[b.ID] = b.Branch
 	}
-	ids := []string{}
+	ids := []string{}  // builds installed now
+	keep := []string{} // the build each moved branch ends on
+	changed := false
 	for _, b := range branches {
-		rel, ok := releaseForBranch(rels, b)
-		if !ok || !frankenUpdate(best[b], rel) {
-			continue
-		}
-		if err := a.installFrankenRelease(ctx, rel, progress); err != nil {
-			if len(ids) > 0 { // keep the branches already moved
-				if aerr := a.applyIfEnabled(); aerr == nil {
-					a.pruneFranken(ids)
+		target := best[b].ID
+		if rel, ok := releaseForBranch(rels, b); ok && frankenUpdate(best[b], rel) {
+			if err := a.installFrankenRelease(ctx, rel, progress); err != nil {
+				if changed { // keep the branches already moved
+					if aerr := a.applyIfEnabled(); aerr == nil {
+						a.pruneFranken(keep)
+					}
 				}
+				return ids, err
 			}
-			return ids, err
+			ids = append(ids, rel.ID)
+			target = rel.ID
 		}
-		ids = append(ids, rel.ID)
+		// Sites of the branch on an older build than its best — an
+		// update, or a legacy folder left beside the per-PHP one — move.
+		moved := target != best[b].ID // a build was installed
 		for i := range a.State.Sites {
 			s := &a.State.Sites[i]
-			if !s.OnFranken() || s.Franken == nil || s.Franken.Tag == rel.ID || branchOf[s.Franken.Tag] != b {
+			if s.Franken == nil || s.Franken.Tag == target || branchOf[s.Franken.Tag] != b {
 				continue
 			}
 			stopFranken(a.Paths, s.Name)
-			s.Franken.Tag = rel.ID
+			s.Franken.Tag = target
+			moved = true
+		}
+		if moved {
+			keep = append(keep, target)
+			changed = true
 		}
 	}
-	if len(ids) == 0 {
+	if !changed {
 		return ids, nil
 	}
 	if err := a.applyIfEnabled(); err != nil {
 		return ids, err
 	}
-	a.pruneFranken(ids)
+	a.pruneFranken(keep)
 	return ids, nil
+}
+
+// usesFranken is the one answer to "does this site use build id": its
+// pin says so, whatever its server field holds.
+func usesFranken(s config.Site, id string) bool {
+	return s.Franken != nil && s.Franken.Tag == id
 }
 
 // pruneFranken deletes the installed builds of the branches of keep (the
@@ -351,12 +409,14 @@ func (a *App) pruneFranken(keep []string) {
 	for _, id := range keep {
 		used[id] = true
 	}
-	for _, s := range a.State.Sites {
-		if s.Franken != nil && s.Franken.Tag != "" {
-			used[s.Franken.Tag] = true
+	builds := frankenphp.InstalledBuilds(a.Paths)
+	for _, b := range builds {
+		for _, s := range a.State.Sites {
+			if usesFranken(s, b.ID) {
+				used[b.ID] = true
+			}
 		}
 	}
-	builds := frankenphp.InstalledBuilds(a.Paths)
 	updated := map[string]bool{}
 	for _, b := range builds {
 		if used[b.ID] && b.Branch != "" {
@@ -388,7 +448,7 @@ func (a *App) UninstallFranken(id string) error {
 	}
 	var users []string
 	for _, s := range a.State.Sites {
-		if s.OnFranken() && s.Franken != nil && s.Franken.Tag == id {
+		if usesFranken(s, id) {
 			users = append(users, s.Name)
 		}
 	}

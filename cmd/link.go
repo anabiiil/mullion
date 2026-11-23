@@ -91,6 +91,9 @@ compare the deployed state against the current dev version.`,
 			}
 		}
 		a.State.AddSite(site)
+		// Only a site linked here gets the default server; a failure
+		// leaves it on php-fpm and linking goes on.
+		note := a.ApplyDefaultServer(cmd.Context(), name, func(s string) { fmt.Println(s) })
 		if err := a.Apply(); err != nil {
 			return err
 		}
@@ -105,6 +108,9 @@ compare the deployed state against the current dev version.`,
 			fmt.Printf("Linked %s/%s -> %s://%s.%s (static build)\n", dir, buildDir, scheme, name, a.State.Config.TLD)
 		default:
 			fmt.Printf("Linked %s -> %s://%s.%s\n", dir, scheme, name, a.State.Config.TLD)
+		}
+		if note != "" {
+			fmt.Println("Note: " + note)
 		}
 		return nil
 	},

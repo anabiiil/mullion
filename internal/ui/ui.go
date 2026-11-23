@@ -77,10 +77,15 @@ func bringServicesUp() {
 
 // linkResult is /api/sites/link's answer: the site is saved by the time
 // it is sent; Job is the background Apply that finishes setting it up.
+//
+// Note rides in the job's result, not in this answer: the default
+// server is applied by the job, which is where a "kept on PHP-FPM" note
+// comes from.
 type linkResult struct {
 	URL  string `json:"url"`
 	Name string `json:"name"`
 	Job  string `json:"job"`
+	Note string `json:"note,omitempty"`
 }
 
 // applySite converges the machine after a state change. A variable so
@@ -91,9 +96,18 @@ var applySite = func(a *app.App) error { return a.Apply() }
 // startApplyJob runs applySite(a) as a background job whose status line
 // follows Apply's progress, and returns its id. The job owns a from
 // here on — the request that loaded it must not touch it again.
-func startApplyJob(a *app.App, result any) string {
+//
+// With newSite, the job first puts the site on the default server (which
+// may download FrankenPHP, hence the job) and the job's result carries
+// the note. The result is the answer's linkResult.
+func startApplyJob(a *app.App, result linkResult, newSite bool) string {
 	return jobs.start(func(setStatus func(string)) (any, error) {
 		a.Progress = setStatus
+		if newSite {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+			defer cancel()
+			result.Note = a.ApplyDefaultServer(ctx, result.Name, setStatus)
+		}
 		return result, applySite(a)
 	})
 }
@@ -565,7 +579,9 @@ func newMux(token string) *http.ServeMux {
 				scheme = "https://"
 			}
 			url := scheme + a.State.Host(*existing)
-			return linkResult{URL: url, Name: existing.Name, Job: startApplyJob(a, url)}, nil
+			res := linkResult{URL: url, Name: existing.Name}
+			res.Job = startApplyJob(a, res, false) // an existing site keeps its server
+			return res, nil
 		}
 		site := config.Site{Name: name, Path: path, Kind: app.DetectProjectKind(path)}
 		if site.Kind == "node" {
@@ -588,7 +604,9 @@ func newMux(token string) *http.ServeMux {
 			return nil, err
 		}
 		url := "http://" + name + "." + a.State.Config.TLD
-		return linkResult{URL: url, Name: name, Job: startApplyJob(a, url)}, nil
+		res := linkResult{URL: url, Name: name}
+		res.Job = startApplyJob(a, res, true)
+		return res, nil
 	})
 	api("/api/sites/secure", func(a *app.App, r *http.Request) (any, error) {
 		var in struct {
@@ -1493,6 +1511,26 @@ func registerPanelPages(api func(path string, h func(a *app.App, r *http.Request
 			"aliases": nonNilStrings(s.Aliases),
 			"hosts":   app.SiteHosts(*s, a.State.Config.TLD),
 		}, nil
+	})
+
+	/* ── settings: default server of newly linked PHP sites ─── */
+	// An empty body reads the setting; {server} sets it ("fpm" or
+	// "frankenphp") and answers the stored value ("fpm" or "frankenphp").
+	api("/api/settings/default-server", func(a *app.App, r *http.Request) (any, error) {
+		var in struct{ Server *string }
+		if err := decodeJSON(r, &in); err != nil {
+			return nil, err
+		}
+		if in.Server != nil {
+			if err := a.SetDefaultServer(*in.Server); err != nil {
+				return nil, err
+			}
+		}
+		server := "fpm"
+		if a.State.Config.DefaultServer != "" {
+			server = a.State.Config.DefaultServer
+		}
+		return map[string]string{"server": server}, nil
 	})
 
 	/* ── settings: backup folder ────────────────────────────── */

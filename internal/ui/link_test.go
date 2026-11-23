@@ -171,3 +171,85 @@ func TestLinkAnswersBeforeApplyFinishes(t *testing.T) {
 		t.Fatalf("re-link job status = %+v, want done without error", st2)
 	}
 }
+
+// With FrankenPHP as the default server, the link job puts the new site
+// on it before Apply and reports what it did in the job's result. This
+// sandbox has no PHP version, so no build can be chosen: the site stays
+// on php-fpm with a note — and no release lookup is made. Linking the
+// same folder again never touches the server.
+func TestLinkJobAppliesDefaultServer(t *testing.T) {
+	home := t.TempDir()
+	if runtime.GOOS == "windows" {
+		t.Setenv("SystemDrive", home)
+	} else {
+		t.Setenv("HOME", home)
+	}
+	project := filepath.Join(t.TempDir(), "shop")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, "index.php"), []byte("<?php"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	prev := applySite
+	applySite = func(a *app.App) error { return nil }
+	defer func() { applySite = prev }()
+
+	srv := httptest.NewServer(newMux("tok"))
+	defer srv.Close()
+
+	var got struct{ Server string }
+	if ok, msg := postJSON(t, srv, "/api/settings/default-server", nil, &got); !ok || got.Server != "fpm" {
+		t.Fatalf("default read = %+v %q (ok %v)", got, msg, ok)
+	}
+	if ok, msg := postJSON(t, srv, "/api/settings/default-server", map[string]string{"server": "frankenphp"}, &got); !ok || got.Server != "frankenphp" {
+		t.Fatalf("default set = %+v %q (ok %v)", got, msg, ok)
+	}
+	if ok, _ := postJSON(t, srv, "/api/settings/default-server", map[string]string{"server": "nginx"}, nil); ok {
+		t.Error("an unknown server should be refused")
+	}
+	if ok, _ := postJSON(t, srv, "/api/settings/default-server", nil, &got); !ok || got.Server != "frankenphp" {
+		t.Fatalf("default re-read = %+v", got)
+	}
+
+	link := func() JobStatus {
+		t.Helper()
+		var l linkResult
+		if ok, msg := postJSON(t, srv, "/api/sites/link", map[string]string{"path": project}, &l); !ok {
+			t.Fatalf("link failed: %s", msg)
+		}
+		var st JobStatus
+		deadline := time.Now().Add(5 * time.Second)
+		for !st.Done && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+			postJSON(t, srv, "/api/job", map[string]string{"id": l.Job}, &st)
+		}
+		if !st.Done || st.Error != "" {
+			t.Fatalf("job = %+v", st)
+		}
+		return st
+	}
+	note := func(st JobStatus) string {
+		raw, _ := json.Marshal(st.Result)
+		var r linkResult
+		json.Unmarshal(raw, &r)
+		if r.Name != "shop" || r.URL != "http://shop.test" {
+			t.Errorf("result = %+v, want the link answer's name and url", r)
+		}
+		return r.Note
+	}
+	if n := note(link()); !strings.HasPrefix(n, "kept on PHP-FPM: ") {
+		t.Errorf("note = %q", n)
+	}
+	a, err := app.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := a.State.FindSite("shop"); s == nil || s.Server != "" || s.Franken != nil {
+		t.Fatalf("site = %+v", s)
+	}
+	// Linking again is a retry of the setup, not a new site.
+	if n := note(link()); n != "" {
+		t.Errorf("re-link note = %q", n)
+	}
+}
