@@ -3006,8 +3006,6 @@ function renderPhpVersions(s) {
 // sites, update}], available: [{branch, php, tag, id}], error,
 // supported}. Installing and updating run as jobs (a build is ~200 MB).
 const frkLabel = b => (b.php ? 'PHP ' + b.php + ' · ' : '') + 'FrankenPHP ' + b.tag;
-// frkIdLabel names a build by its id ("v1.14.0-php8.4.27"); a legacy id
-// is only the tag.
 // frkNameOf names a build for messages: "PHP 8.6.0 · FrankenPHP v1.14.0".
 // The PHP of a legacy id (tag only) comes from the installed list.
 function frkNameOf(id) {
@@ -3016,6 +3014,8 @@ function frkNameOf(id) {
   const m = /^(v[\d.]+)-php([\d.]+)$/.exec(String(id));
   return m ? 'PHP ' + m[2] + ' · FrankenPHP ' + m[1] : 'FrankenPHP ' + id;
 }
+// frkIdLabel names a build by its id ("v1.14.0-php8.4.27"); a legacy id
+// is only the tag.
 function frkIdLabel(id) {
   const m = /^(v[\d.]+)-php([\d.]+)$/.exec(String(id));
   return m ? 'PHP ' + m[2] + ' · ' + m[1] : String(id);
