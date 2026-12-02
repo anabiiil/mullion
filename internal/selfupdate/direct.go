@@ -266,14 +266,36 @@ func swapExe(target, newFile, goos string) error {
 		ext := filepath.Ext(old)
 		old = strings.TrimSuffix(old, ext) + fmt.Sprintf("-%d", time.Now().UnixNano()) + ext
 	}
-	if err := os.Rename(target, old); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := renameRetry(target, old); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("moving the running mullion.exe aside: %w", err)
 	}
-	if err := os.Rename(newFile, target); err != nil {
+	if err := renameRetry(newFile, target); err != nil {
 		_ = os.Rename(old, target) // put the working copy back
 		return err
 	}
 	return nil
+}
+
+// rename is os.Rename; tests replace it to simulate a locked file.
+var rename = os.Rename
+
+// renameRetryFor is how long renameRetry keeps trying.
+var renameRetryFor = 15 * time.Second
+
+// renameRetry renames, retrying while Windows reports the file in use.
+// Right after the new mullion.exe has been run once (its --version
+// check), antivirus scanners (Windows Defender) hold it open for a few
+// seconds, and a rename then fails with "being used by another process".
+// A missing file fails at once.
+func renameRetry(from, to string) error {
+	deadline := time.Now().Add(renameRetryFor)
+	for {
+		err := rename(from, to)
+		if err == nil || errors.Is(err, os.ErrNotExist) || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
 }
 
 // CleanupOld deletes executables parked by a Windows swap (mullion.old.exe,

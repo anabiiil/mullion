@@ -213,6 +213,32 @@ func TestSwapExeWindows(t *testing.T) {
 	assertFile(t, target, "v3")
 }
 
+// Right after the --version check, antivirus holds the new exe open for
+// a few seconds; the swap must wait it out instead of failing.
+func TestSwapExeWindowsWaitsForLockedFile(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "mullion.exe")
+	os.WriteFile(target, []byte("v1"), 0o755)
+	newFile := filepath.Join(dir, ".mullion-new.exe")
+	os.WriteFile(newFile, []byte("v2"), 0o755)
+
+	busy := 3
+	rename = func(from, to string) error {
+		if from == newFile && busy > 0 {
+			busy--
+			return &os.LinkError{Op: "rename", Old: from, New: to, Err: errors.New("The process cannot access the file because it is being used by another process.")}
+		}
+		return os.Rename(from, to)
+	}
+	t.Cleanup(func() { rename = os.Rename })
+
+	if err := swapExe(target, newFile, "windows"); err != nil {
+		t.Fatalf("swap failed while the file was briefly locked: %v", err)
+	}
+	assertFile(t, target, "v2")
+	assertFile(t, filepath.Join(dir, "mullion.old.exe"), "v1")
+}
+
 func TestSwapExeWindowsRollsBack(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "mullion.exe")

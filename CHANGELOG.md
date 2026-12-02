@@ -2,6 +2,16 @@
 
 All notable changes to Mullion. Versions follow [semantic versioning](https://semver.org).
 
+## Unreleased
+
+### Fixed
+
+- **Windows: upgrading from the panel failed with "The process cannot
+  access the file because it is being used by another process".** Right
+  after Mullion runs the downloaded mullion.exe once to check it,
+  Windows Defender keeps the file open for a few seconds while it scans
+  it. Replacing the exe now waits for that instead of giving up.
+
 ## 2.7.0 — 2026-12-02
 
 ### Added
