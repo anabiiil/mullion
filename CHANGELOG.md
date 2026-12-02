@@ -2,7 +2,7 @@
 
 All notable changes to Mullion. Versions follow [semantic versioning](https://semver.org).
 
-## Unreleased
+## 2.7.0 — 2026-12-02
 
 ### Added
 
@@ -38,6 +38,14 @@ All notable changes to Mullion. Versions follow [semantic versioning](https://se
   Terminal can't be hidden. The panel now runs as its own windowless
   process and the console closes. Reading FrankenPHP's PHP version no
   longer flashes a console window either.
+- **MySQL wouldn't install: "could not find a downloadable MySQL 8.4
+  release".** MySQL now numbers releases with four parts (8.4.13.1, and
+  26.10.0.1 for the newest branch), which Mullion didn't recognise.
+  `8.4`, `latest` and the default install now find them, and four-part
+  versions can be typed in full. A brief error page from mysql.com is
+  retried instead of failing the install.
+- **The Database page now shows an "Install MySQL 8.4 LTS" button**
+  when MySQL isn't installed, instead of only a "Switch to" field.
 - **502 when coming back to a sleeping frontend site**: the dev server
   was stopped before the domain switched to the "Starting…" page.
 
