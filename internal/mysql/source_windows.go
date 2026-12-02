@@ -9,7 +9,7 @@ import (
 )
 
 // versionRe finds downloadable releases on dev.mysql.com pages.
-var versionRe = regexp.MustCompile(`mysql-(\d+)\.(\d+)\.(\d+)-winx64\.zip`)
+var versionRe = regexp.MustCompile(`mysql-(\d+(?:\.\d+){2,3})-winx64\.zip`)
 
 // downloadPageQuery selects the platform on dev.mysql.com's pages
 // (the default page already shows Windows builds).
@@ -29,7 +29,7 @@ func downloadURLs(version string) []string {
 			fmt.Sprintf("https://archive.mariadb.org/mariadb-%s/winx64-packages/mariadb-%s-winx64.zip", v, v),
 		}
 	}
-	series := version[:strings.LastIndex(version, ".")]
+	series := seriesOf(version)
 	name := fmt.Sprintf("mysql-%s-winx64.zip", version)
 	return []string{
 		fmt.Sprintf("https://dev.mysql.com/get/Downloads/MySQL-%s/%s", series, name),

@@ -1154,7 +1154,7 @@
             <div class="card-body">
               <div class="row" id="mysql-row"></div>
               <div class="row">
-                <span class="label">Switch to</span>
+                <span class="label" id="mysql-switch-label">Switch to</span>
                 <input type="text" id="mysql-new" list="mysql-avail" placeholder="8.4 / latest / mariadb" size="16" class="mono">
                 <datalist id="mysql-avail">
                   <option value="8.4">newest MySQL LTS</option>
@@ -2410,7 +2410,12 @@ function render() {
   $('btn-heidi-card').style.display = s.heidisql ? '' : 'none';
   const m = $('mysql-row');
   if (!s.mysql.installed) {
-    m.innerHTML = '<span class="muted">Not installed yet — type a version below (e.g. <span class="mono">8.4</span>) and press Switch.</span>';
+    m.innerHTML = `<span class="muted">MySQL isn't installed yet.</span>
+      <span class="spacer"></span>
+      <button id="btn-mysql-install" class="primary">Install MySQL 8.4 LTS</button>`;
+    $('btn-mysql-install').onclick = () =>
+      runJob('Installing MySQL… (downloading, this can take a few minutes)',
+          '/api/mysql/switch', { version: '8.4' }, r => (r || 'MySQL') + ' installed');
   } else {
     m.innerHTML = `<span style="font-weight:650; font-size:15px">${s.mysql.label || ('MySQL ' + s.mysql.version)}</span>
       <span class="badge ${s.mysql.running ? 'on' : 'off'}">${s.mysql.running ? 'running' : 'stopped'}</span>
@@ -2422,6 +2427,8 @@ function render() {
           s.mysql.running ? '/api/mysql/stop' : '/api/mysql/start');
   }
   $('mysql-pass-row').style.display = s.mysql.installed ? '' : 'none';
+  $('btn-mysql-switch').textContent = s.mysql.installed ? 'Switch' : 'Install';
+  $('mysql-switch-label').textContent = s.mysql.installed ? 'Switch to' : 'Or install';
   $('db-card').style.display = (s.mysql.installed && s.mysql.running) ? '' : 'none';
   $('btn-mysql-backup').style.display = s.mysql.installed ? '' : 'none';
   $('btn-mysql-uninstall').style.display = s.mysql.installed ? '' : 'none';

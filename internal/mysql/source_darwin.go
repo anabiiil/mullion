@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"regexp"
 	"runtime"
-	"strings"
 )
 
 // mysqlArch is the CPU architecture part of Oracle's macOS tarball names.
@@ -14,7 +13,7 @@ var mysqlArch = map[string]string{"arm64": "arm64", "amd64": "x86_64"}[runtime.G
 
 // versionRe finds downloadable releases on dev.mysql.com pages —
 // macOS tarballs are named mysql-<v>-macos<NN>-<arch>.tar.gz.
-var versionRe = regexp.MustCompile(`mysql-(\d+)\.(\d+)\.(\d+)-macos\d+-` + mysqlArch + `\.tar\.gz`)
+var versionRe = regexp.MustCompile(`mysql-(\d+(?:\.\d+){2,3})-macos\d+-` + mysqlArch + `\.tar\.gz`)
 
 // downloadPageQuery selects macOS on dev.mysql.com's download pages.
 const downloadPageQuery = "?tpl=platform&os=33"
@@ -34,7 +33,7 @@ func flavorSupported(version string) error {
 // redirects to the archives for superseded releases, and misses fail
 // fast with a 404.
 func downloadURLs(version string) []string {
-	series := version[:strings.LastIndex(version, ".")]
+	series := seriesOf(version)
 	var urls []string
 	for _, nn := range []string{"26", "15", "14", "13", "12", "11"} {
 		name := fmt.Sprintf("mysql-%s-macos%s-%s.tar.gz", version, nn, mysqlArch)

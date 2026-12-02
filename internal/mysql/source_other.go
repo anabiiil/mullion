@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"regexp"
 	"runtime"
-	"strings"
 )
 
 var mysqlArch = map[string]string{"arm64": "aarch64", "amd64": "x86_64"}[runtime.GOARCH]
@@ -14,7 +13,7 @@ var mysqlArch = map[string]string{"arm64": "aarch64", "amd64": "x86_64"}[runtime
 // versionRe finds downloadable releases on dev.mysql.com pages —
 // generic Linux builds are named mysql-<v>-linux-glibc<X>-<arch>.tar.xz;
 // the older minimal tarballs use .tar.gz, which is what we can extract.
-var versionRe = regexp.MustCompile(`mysql-(\d+)\.(\d+)\.(\d+)-linux-glibc[\d.]+-` + mysqlArch + `\.tar\.gz`)
+var versionRe = regexp.MustCompile(`mysql-(\d+(?:\.\d+){2,3})-linux-glibc[\d.]+-` + mysqlArch + `\.tar\.gz`)
 
 // downloadPageQuery selects Linux Generic on dev.mysql.com's pages.
 const downloadPageQuery = "?tpl=platform&os=2"
@@ -27,7 +26,7 @@ func flavorSupported(version string) error {
 }
 
 func downloadURLs(version string) []string {
-	series := version[:strings.LastIndex(version, ".")]
+	series := seriesOf(version)
 	var urls []string
 	for _, glibc := range []string{"2.28", "2.17", "2.12"} {
 		name := fmt.Sprintf("mysql-%s-linux-glibc%s-%s.tar.gz", version, glibc, mysqlArch)

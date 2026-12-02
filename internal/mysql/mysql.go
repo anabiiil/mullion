@@ -147,7 +147,7 @@ func compareSeries(a, b string) int {
 // ResolveVersionArg turns a CLI/UI version argument into a full stored
 // version: "" -> newest MySQL LTS, "latest" -> newest MySQL overall,
 // "mariadb" -> newest stable MariaDB, "8.0" -> newest of that MySQL
-// branch, full versions pass through.
+// branch, full versions (8.4.11 or four-part 8.4.13.1) pass through.
 func ResolveVersionArg(ctx context.Context, arg string) (string, error) {
 	arg = strings.TrimSpace(arg)
 	switch {
@@ -159,7 +159,7 @@ func ResolveVersionArg(ctx context.Context, arg string) (string, error) {
 		return MariaLatest(ctx)
 	case IsMaria(strings.ToLower(arg)):
 		return strings.ToLower(arg), nil
-	case strings.Count(arg, ".") == 2:
+	case strings.Count(arg, ".") == 2 || strings.Count(arg, ".") == 3:
 		return arg, nil
 	case strings.Count(arg, ".") == 1:
 		return LatestSeries(ctx, arg)
@@ -208,7 +208,29 @@ func LatestSeries(ctx context.Context, series string) (string, error) {
 	return "", fmt.Errorf("could not find a downloadable MySQL %s release; pass a full version explicitly", series)
 }
 
+// fetchPage GETs a dev.mysql.com page. The site now and then answers
+// 403 "Technical Difficulties" to a request it serves fine a moment
+// later, so a failed fetch is retried twice before giving up.
 func fetchPage(ctx context.Context, url string) (string, error) {
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-time.After(time.Duration(attempt) * time.Second):
+			}
+		}
+		body, err := fetchPageOnce(ctx, url)
+		if err == nil {
+			return body, nil
+		}
+		lastErr = err
+	}
+	return "", lastErr
+}
+
+func fetchPageOnce(ctx context.Context, url string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", err
@@ -229,7 +251,7 @@ func fetchPage(ctx context.Context, url string) (string, error) {
 func newestOnPage(body, prefix string) string {
 	best := ""
 	for _, m := range versionRe.FindAllStringSubmatch(body, -1) {
-		v := m[1] + "." + m[2] + "." + m[3]
+		v := m[1]
 		if prefix != "" && !strings.HasPrefix(v, prefix) {
 			continue
 		}
@@ -238,6 +260,17 @@ func newestOnPage(body, prefix string) string {
 		}
 	}
 	return best
+}
+
+// seriesOf is the release branch of a version: "8.4" for 8.4.13 and
+// for 8.4.13.1 (MySQL's four-part hotfix versions), "26.10" for 26.10.0.1.
+// Oracle files downloads under MySQL-<series>/.
+func seriesOf(version string) string {
+	parts := strings.SplitN(version, ".", 3)
+	if len(parts) < 2 {
+		return version
+	}
+	return parts[0] + "." + parts[1]
 }
 
 // Install downloads and unpacks a release into the versions directory.
@@ -783,9 +816,14 @@ func clientExe(paths pmdir.Paths, version string) string {
 // compare orders two full versions like "8.4.6" numerically.
 func compare(a, b string) int {
 	as, bs := strings.Split(a, "."), strings.Split(b, ".")
-	for i := 0; i < 3; i++ {
-		ai, _ := strconv.Atoi(as[i])
-		bi, _ := strconv.Atoi(bs[i])
+	for i := 0; i < max(len(as), len(bs)); i++ {
+		var ai, bi int
+		if i < len(as) {
+			ai, _ = strconv.Atoi(as[i])
+		}
+		if i < len(bs) {
+			bi, _ = strconv.Atoi(bs[i])
+		}
 		if ai != bi {
 			if ai < bi {
 				return -1
