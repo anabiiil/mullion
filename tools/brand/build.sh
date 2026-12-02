@@ -26,5 +26,5 @@ go run ./tools/brand/winicon.go "$TMP_DIR/ico" "$REPO_ROOT"
 # can't go stale (the 2.0.0 exe still said 1.1.0), then icons.go swaps the
 # new frames into it and rewrites mullion.ico.
 go run github.com/josephspurrier/goversioninfo/cmd/goversioninfo@v1.7.0 \
-  -64 -o rsrc_windows_amd64.syso versioninfo.json
+  -64 -arm=false -o rsrc_windows_amd64.syso versioninfo.json
 go run ./tools/brand/icons.go "$TMP_DIR/ico" "$REPO_ROOT"
