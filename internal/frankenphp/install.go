@@ -17,6 +17,7 @@ import (
 
 	"pm/internal/archive"
 	"pm/internal/pmdir"
+	"pm/internal/proc"
 )
 
 // Install downloads rel into <FrankenDir>/<id> (rel.ID, or rel.Tag when
@@ -193,6 +194,7 @@ func PHPVersion(bin string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "-v")
+	proc.HideConsole(cmd) // no console window flashing up on Windows
 	cmd.Env = withoutPHPIni(os.Environ())
 	out, err := cmd.Output()
 	if err != nil {

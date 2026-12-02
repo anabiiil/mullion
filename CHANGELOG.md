@@ -33,6 +33,11 @@ All notable changes to Mullion. Versions follow [semantic versioning](https://se
   process group of its own, which Mullion didn't look in. Every Apply
   waited the full 2 minutes, which also delayed waking other sites, and
   stopping left the server running.
+- **Windows: a terminal window stayed open while the panel ran** when
+  Mullion was opened from its shortcut on Windows 11, where Windows
+  Terminal can't be hidden. The panel now runs as its own windowless
+  process and the console closes. Reading FrankenPHP's PHP version no
+  longer flashes a console window either.
 - **502 when coming back to a sleeping frontend site**: the dev server
   was stopped before the domain switched to the "Starting…" page.
 

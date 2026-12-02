@@ -9,7 +9,7 @@ import (
 
 	"pm/internal/app"
 	"pm/internal/console"
-	"pm/internal/ui"
+	"pm/internal/proc"
 )
 
 // maybeRunExplorerWizard handles mullion.exe being double-clicked in Explorer:
@@ -27,7 +27,11 @@ func maybeRunExplorerWizard() bool {
 	if a, err := app.New(); err == nil && a.State.Config.GlobalPHP != "" {
 		selfUpdateIfNeeded(a)
 		console.HideWindow()
-		if err := ui.Run(context.Background()); err != nil {
+		// Run the panel as its own windowless process and exit, so this
+		// console closes. Hiding it is not enough: when Windows Terminal is
+		// the default terminal (Windows 11), ShowWindow can't hide its
+		// window, which then stayed open for as long as the panel ran.
+		if err := startPanelProcess(); err != nil {
 			console.ShowWindow()
 			fmt.Fprintln(os.Stderr, "Error:", err)
 			fmt.Print("\nPress Enter to close this window...")
@@ -115,4 +119,19 @@ func maybeOfferFirstRunSetup() bool {
 		os.Exit(1)
 	}
 	return true
+}
+
+// startPanelProcess launches `mullion ui` detached, with no console of
+// its own — the same way the tray icon opens the dashboard.
+func startPanelProcess() error {
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	cmd := proc.Quiet(self, "ui")
+	proc.DetachHiddenConsole(cmd)
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("opening the control panel: %w", err)
+	}
+	return cmd.Process.Release()
 }
