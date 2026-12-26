@@ -1,0 +1,1420 @@
+package app
+
+// `mullion up`: applying a project's mullion.yml to this machine.
+//
+// The file comes from a cloned repository, so it is untrusted input.
+// PlanUp only reads (the machine's state, the project's files, and the
+// engines' database lists when they run): it starts nothing and touches
+// no network, so the panel can call it whenever the card is shown.
+// RunUp applies exactly the plan the user saw — the file captured with
+// it, not a re-read one — in the spec's order: runtimes, the site,
+// database, services, .env, setup commands, then the server and the
+// workers, so nothing that needs vendor/ or node_modules/ starts before
+// the setup commands have made them.
+//
+// Installs and setup commands take minutes while the panel, the agent
+// and other commands save the state, so RunUp reloads the state from
+// disk after each slow step and changes only its own fields.
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"pm/internal/caddy"
+	"pm/internal/config"
+	"pm/internal/devserver"
+	"pm/internal/mailpit"
+	"pm/internal/mongodb"
+	"pm/internal/mssql"
+	"pm/internal/mysql"
+	"pm/internal/nodever"
+	"pm/internal/phpver"
+	"pm/internal/postgres"
+	"pm/internal/projectfile"
+	"pm/internal/redis"
+	"pm/internal/workers"
+)
+
+// UpOptions tunes PlanUp.
+type UpOptions struct {
+	// Name is the site name to link a folder under that isn't linked yet
+	// ("" = the file's name, else the folder's).
+	Name string
+	// SkipSetup leaves the setup commands out; ForceSetup runs them even
+	// when this list ran already.
+	SkipSetup, ForceSetup bool
+}
+
+// UpStep is one change the plan makes, in order.
+type UpStep struct {
+	ID     string `json:"id"`
+	Title  string `json:"title"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// UpCommand is one command from the file the plan would run or hand to
+// the worker supervisor: shown in full before the question.
+type UpCommand struct {
+	Kind      string `json:"kind"`           // "setup" or "worker"
+	Name      string `json:"name,omitempty"` // a worker's name
+	Command   string `json:"command"`
+	AutoStart bool   `json:"autoStart,omitempty"`
+}
+
+// UpPlan is what `mullion up` would do. Steps and Commands are empty when
+// the machine already matches the file; Notes explain what is kept as it
+// is. Hash covers the file's bytes and the whole plan: the panel's Apply
+// sends it back, and a plan that changed meanwhile is shown again instead
+// of being run.
+type UpPlan struct {
+	Site     string      `json:"site"`
+	Dir      string      `json:"dir"`
+	File     string      `json:"file"`
+	Steps    []UpStep    `json:"steps"`
+	Commands []UpCommand `json:"commands"`
+	Notes    []string    `json:"notes"`
+	Hash     string      `json:"hash"`
+
+	f    *projectfile.File
+	work upWork
+}
+
+// Empty reports whether there is nothing to do.
+func (p *UpPlan) Empty() bool { return len(p.Steps) == 0 && len(p.Commands) == 0 }
+
+// upWork is what RunUp does, decided by PlanUp.
+type upWork struct {
+	newSite  bool
+	kind     string
+	buildDir string // "" = leave it
+
+	installPHP      string // a selector to install ("" = none)
+	pinPHP          string // a selector to pin the site to ("" = leave it)
+	installNode     string // a selector, or "lts" when none is installed
+	pinNode         string
+	installComposer bool
+
+	secure  *bool
+	aliases []string // nil = leave them
+
+	db *upDB
+
+	services []upServiceWork
+
+	env     bool     // create .env from .env.example
+	envKeys []string // the keys it sets (for the step's detail)
+
+	setup bool
+
+	server         string // "", "fpm", "frankenphp", "octane" or "default"
+	octaneWorkers  int
+	octaneWatch    bool
+	startDevServer bool
+
+	addWorkers    []projectfile.Worker
+	updateWorkers []upWorkerChange
+	adoptWorkers  []string // ids of hand-made workers that match the file's
+	removeWorkers []string // ids
+}
+
+type upDB struct {
+	engine           string
+	name             string
+	install, start   bool
+	create           bool
+	installVersion   string
+	keepInstalledMsg string
+}
+
+type upServiceWork struct {
+	name           string
+	install, start bool
+}
+
+type upWorkerChange struct {
+	id string
+	w  projectfile.Worker
+}
+
+// Seams: the slow or machine-changing steps, replaced by tests.
+var (
+	nodeResolve     = nodever.Resolve
+	nodeInstall     = nodever.Install
+	composerInstall = func(ctx context.Context, a *App) error {
+		_, err := a.InstallComposer(ctx, "")
+		return err
+	}
+	// upApply converges the machine (hosts, Caddy, servers).
+	upApply = func(a *App) error { return a.applyIfEnabled() }
+	// upTrustCA puts Caddy's local CA in the trust store after HTTPS was
+	// turned on, as `mullion secure` does.
+	upTrustCA = func(a *App) error { return caddy.TrustCA(a.Paths) }
+	// upRunCommand runs one setup command in the project with the site's
+	// environment, streaming its output; it returns the exit code.
+	upRunCommand = func(ctx context.Context, a *App, site, command string, out io.Writer) (int, error) {
+		return a.RunProjectCommand(ctx, site, command, func(p []byte) { out.Write(p) })
+	}
+	// upServer puts the site on its server: "fpm", "frankenphp",
+	// "octane" (with workers and watch) or "default".
+	upServer = func(ctx context.Context, a *App, name, server string, workers int, watch bool, progress func(string)) error {
+		switch server {
+		case "octane":
+			return a.EnableOctane(ctx, name, workers, watch, progress)
+		case "default":
+			if note := a.ApplyDefaultServer(ctx, name, progress); note != "" {
+				progress("Note: " + note)
+			}
+			return upApply(a)
+		}
+		return a.SetSiteServer(ctx, name, server, "", false, progress)
+	}
+	// upStartWorker starts a worker the file added with autostart.
+	upStartWorker = workers.Start
+	// upActivateNode makes the first Node the default (junction, shims
+	// and the PATH block in the user's shell profile).
+	upActivateNode = func(a *App, version string) error { return a.ActivateNode(version) }
+)
+
+// upEngine is one database engine as `up` needs it.
+type upEngine struct {
+	label     string
+	installed func(a *App) string
+	running   func() bool
+	databases func(a *App) ([]string, error)
+	install   func(ctx context.Context, a *App, version string, progress func(string)) error
+	start     func(a *App) error
+	create    func(a *App, name string) error
+	env       func(a *App, name string) [][2]string
+	system    []string // names never used for a project
+}
+
+// upEngines are the engines by their mullion.yml name.
+var upEngines = map[string]*upEngine{
+	"mysql": {
+		label:     "MySQL",
+		installed: func(a *App) string { return a.State.Config.MySQL },
+		running:   mysql.Running,
+		databases: func(a *App) ([]string, error) { return mysql.UserDatabases(a.Paths, a.State.Config.MySQL) },
+		install: func(ctx context.Context, a *App, version string, progress func(string)) error {
+			v, err := mysql.ResolveVersionArg(ctx, version)
+			if err != nil {
+				return err
+			}
+			_, err = SwitchDatabase(ctx, a, v, false)
+			return err
+		},
+		start: func(a *App) error {
+			if err := mysql.EnsureInitialized(a.Paths, a.State.Config.MySQL); err != nil {
+				return err
+			}
+			return a.StartMySQL()
+		},
+		create: func(a *App, name string) error { return mysql.CreateDatabase(a.Paths, a.State.Config.MySQL, name) },
+		env: func(a *App, name string) [][2]string {
+			return dbEnv("mysql", mysql.Port, name, "root", a.State.Config.MySQLPassword)
+		},
+		system: []string{"mysql", "information_schema", "performance_schema", "sys"},
+	},
+	"postgres": {
+		label:     "PostgreSQL",
+		installed: func(a *App) string { return a.State.Config.Postgres },
+		running:   postgres.Running,
+		databases: func(a *App) ([]string, error) { return postgres.UserDatabases(a.Paths, a.State.Config.Postgres) },
+		install: func(ctx context.Context, a *App, version string, progress func(string)) error {
+			_, err := a.InstallPostgres(ctx, version)
+			return err
+		},
+		start:  func(a *App) error { return a.StartPostgres() },
+		create: func(a *App, name string) error { return a.CreatePostgresDB(name) },
+		env: func(a *App, name string) [][2]string {
+			return dbEnv("pgsql", postgres.Port, name, postgres.Superuser, a.State.Config.PostgresPassword)
+		},
+		system: []string{"postgres", "template0", "template1"},
+	},
+	"mongodb": {
+		label:     "MongoDB",
+		installed: func(a *App) string { return a.State.Config.Mongo },
+		running:   mongodb.Running,
+		databases: func(a *App) ([]string, error) { return mongodb.UserDatabases(a.Paths) },
+		install: func(ctx context.Context, a *App, version string, progress func(string)) error {
+			_, err := a.InstallMongo(ctx, version)
+			return err
+		},
+		start:  func(a *App) error { return a.StartMongo() },
+		create: func(a *App, name string) error { return a.CreateMongoDB(name) },
+		env: func(a *App, name string) [][2]string {
+			return [][2]string{{"DB_CONNECTION", "mongodb"}, {"DB_HOST", "127.0.0.1"},
+				{"DB_PORT", strconv.Itoa(mongodb.Port)}, {"DB_DATABASE", name}}
+		},
+		system: []string{"admin", "local", "config"},
+	},
+	"sqlserver": {
+		label:     "SQL Server",
+		installed: func(a *App) string { return a.State.Config.MSSQL },
+		running:   mssql.Running,
+		databases: func(a *App) ([]string, error) { return mssql.UserDatabases(a.Paths) },
+		install: func(ctx context.Context, a *App, version string, progress func(string)) error {
+			_, err := a.InstallMSSQL(ctx, progress)
+			return err
+		},
+		start: func(a *App) error { return a.StartMSSQL() },
+		create: func(a *App, name string) error {
+			// CREATE DATABASE fails on an existing one: that is success.
+			if dbs, err := mssql.UserDatabases(a.Paths); err == nil && containsFold(dbs, name) {
+				return nil
+			}
+			err := mssql.CreateDatabase(a.Paths, name)
+			if err != nil && strings.Contains(strings.ToLower(err.Error()), "already exists") {
+				return nil
+			}
+			return err
+		},
+		env: func(a *App, name string) [][2]string {
+			return dbEnv("sqlsrv", mssql.Port, name, "sa", a.State.Config.MSSQLPassword)
+		},
+		system: []string{"master", "model", "msdb", "tempdb"},
+	},
+}
+
+func dbEnv(conn string, port int, name, user, password string) [][2]string {
+	return [][2]string{{"DB_CONNECTION", conn}, {"DB_HOST", "127.0.0.1"}, {"DB_PORT", strconv.Itoa(port)},
+		{"DB_DATABASE", name}, {"DB_USERNAME", user}, {"DB_PASSWORD", password}}
+}
+
+// upService is Redis or Mail as `up` needs it.
+type upService struct {
+	label     string
+	installed func(a *App) string
+	running   func() bool
+	install   func(ctx context.Context, a *App, progress func(string)) error
+	start     func(a *App) error
+	env       func(a *App) [][2]string
+}
+
+var upServices = map[string]*upService{
+	"redis": {
+		label:     "Redis",
+		installed: func(a *App) string { return a.State.Config.Redis },
+		running:   redis.Running,
+		install: func(ctx context.Context, a *App, progress func(string)) error {
+			_, err := a.InstallRedis(ctx, redis.Progress(progress))
+			return err
+		},
+		start: func(a *App) error { return a.StartRedis() },
+		env: func(a *App) [][2]string {
+			pw := redis.Password
+			if pw == "" {
+				pw = "null"
+			}
+			return [][2]string{{"REDIS_HOST", "127.0.0.1"}, {"REDIS_PORT", strconv.Itoa(redis.Port)}, {"REDIS_PASSWORD", pw}}
+		},
+	},
+	"mail": {
+		label:     "Mail",
+		installed: func(a *App) string { return a.State.Config.Mailpit },
+		running:   mailpit.Running,
+		install: func(ctx context.Context, a *App, progress func(string)) error {
+			_, err := a.InstallMail(ctx, nil)
+			return err
+		},
+		start: func(a *App) error { return a.StartMail() },
+		env: func(a *App) [][2]string {
+			return [][2]string{{"MAIL_MAILER", "smtp"}, {"MAIL_HOST", "127.0.0.1"}, {"MAIL_PORT", strconv.Itoa(mailpit.SMTPPort)}}
+		},
+	},
+}
+
+func containsFold(list []string, s string) bool {
+	for _, x := range list {
+		if strings.EqualFold(x, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// FindProjectDir walks up from dir to the nearest folder holding a
+// mullion.yml or mullion.yaml (projectfile.ErrNotFound when none does).
+func FindProjectDir(dir string) (string, error) {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	for {
+		_, err := projectfile.Find(dir)
+		if err == nil {
+			return dir, nil
+		}
+		if !errors.Is(err, projectfile.ErrNotFound) {
+			return "", err
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", projectfile.ErrNotFound
+		}
+		dir = parent
+	}
+}
+
+// upSiteFor is the site linked to dir, if any: by path, preferring the
+// one named want, then one of the file's kind, then any but a --build
+// twin (which shares the folder).
+func (a *App) upSiteFor(dir, want, kind string) *config.Site {
+	var hits []*config.Site
+	for i := range a.State.Sites {
+		if strings.EqualFold(filepath.Clean(a.State.Sites[i].Path), dir) {
+			hits = append(hits, &a.State.Sites[i])
+		}
+	}
+	if len(hits) == 0 {
+		return nil
+	}
+	for _, s := range hits {
+		if strings.EqualFold(s.Name, want) {
+			return s
+		}
+	}
+	for _, s := range hits {
+		if kind != "" && siteKindOf(*s) == kind {
+			return s
+		}
+	}
+	for _, s := range hits {
+		if s.Kind != "static" {
+			return s
+		}
+	}
+	return hits[0]
+}
+
+// workerKind guesses a file worker's kind from its command.
+func workerKind(command string) string {
+	c := strings.ToLower(command)
+	switch {
+	case strings.Contains(c, "queue:work"), strings.Contains(c, "queue:listen"), strings.Contains(c, "horizon"):
+		return "queue"
+	case strings.Contains(c, "schedule:work"):
+		return "scheduler"
+	}
+	return "custom"
+}
+
+// versionCovers reports whether an installed version (8.4.3,
+// mariadb-11.4.2, 17.6) is what a file's version (8.4, 17) asks for.
+func versionCovers(want, installed string) bool {
+	want = strings.ToLower(strings.TrimSpace(want))
+	installed = strings.ToLower(strings.TrimSpace(installed))
+	if strings.HasPrefix(want, "mariadb-") != strings.HasPrefix(installed, "mariadb-") {
+		return false
+	}
+	want = strings.TrimPrefix(want, "mariadb-")
+	installed = strings.TrimPrefix(installed, "mariadb-")
+	return installed == want || strings.HasPrefix(installed, want+".")
+}
+
+// printable quotes text read from the project (an existing .env) for the
+// terminal and the panel: control and invisible characters are escaped
+// and it is cut to 80 characters.
+func printable(s string) string {
+	var b strings.Builder
+	n := 0
+	for _, r := range s {
+		if n == 80 {
+			b.WriteString("…")
+			break
+		}
+		n++
+		switch {
+		case r == utf8.RuneError, unicode.IsControl(r), unicode.Is(unicode.Cf, r),
+			unicode.IsSpace(r) && r != ' ', r == '"' || r == '\\':
+			fmt.Fprintf(&b, `\u%04X`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return `"` + b.String() + `"`
+}
+
+// laravelProject reports whether dir holds a Laravel app.
+func laravelProject(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, "artisan"))
+	return err == nil
+}
+
+// octaneRequired reports whether the project's composer.lock or
+// composer.json has laravel/octane (the lock gets it from the json once
+// the setup's composer install ran).
+func octaneRequired(dir string) bool {
+	if octaneInstalled(dir) {
+		return true
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "composer.json"))
+	if err != nil {
+		return false
+	}
+	var m struct {
+		Require    map[string]string `json:"require"`
+		RequireDev map[string]string `json:"require-dev"`
+	}
+	if json.Unmarshal(data, &m) != nil {
+		return false
+	}
+	_, a := m.Require["laravel/octane"]
+	_, b := m.RequireDev["laravel/octane"]
+	return a || b
+}
+
+// checkBuildDir refuses a build folder whose existing part resolves
+// outside the project (a link out), whatever the file's text says.
+func checkBuildDir(dir, rel string) error {
+	root, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return err
+	}
+	p := filepath.Join(dir, filepath.FromSlash(rel))
+	// The longest part that exists decides where it really points.
+	for {
+		if _, err := os.Lstat(p); err == nil {
+			break
+		}
+		parent := filepath.Dir(p)
+		if parent == p || len(parent) < len(dir) {
+			return nil
+		}
+		p = parent
+	}
+	real, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return fmt.Errorf("build_dir %q can't be resolved: it is a broken link", rel)
+	}
+	if !insideDir(real, root) {
+		return fmt.Errorf("build_dir %q leads outside the project (a link to another place)", rel)
+	}
+	return nil
+}
+
+// upEnvWant is the .env values `up` sets for this machine, in order.
+func (a *App) upEnvWant(f *projectfile.File, siteName string, secure bool) [][2]string {
+	scheme := "http"
+	if secure {
+		scheme = "https"
+	}
+	want := [][2]string{{"APP_URL", scheme + "://" + siteName + "." + a.State.Config.TLD}}
+	if db := f.Database; db != nil {
+		if e := upEngines[db.Engine]; e != nil {
+			want = append(want, e.env(a, upDBName(f, siteName))...)
+		}
+	}
+	for _, s := range f.Services {
+		if svc := upServices[s]; svc != nil {
+			want = append(want, svc.env(a)...)
+		}
+	}
+	return want
+}
+
+// upDBName is the database the project uses: the file's name, else the
+// site's with dashes as underscores (valid on every engine).
+func upDBName(f *projectfile.File, siteName string) string {
+	if f.Database != nil && f.Database.Name != "" {
+		return f.Database.Name
+	}
+	return strings.ReplaceAll(siteName, "-", "_")
+}
+
+func isSecretKey(k string) bool {
+	k = strings.ToUpper(k)
+	return strings.Contains(k, "PASSWORD") || strings.Contains(k, "SECRET") || strings.Contains(k, "KEY") || strings.Contains(k, "TOKEN")
+}
+
+// PlanUp works out what `mullion up` would change to make this machine
+// match the project file in dir. It only reads.
+func (a *App) PlanUp(dir string, opt UpOptions) (*UpPlan, error) {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	dir = filepath.Clean(dir)
+	path, err := projectfile.Find(dir)
+	if err != nil {
+		return nil, err
+	}
+	f, raw, err := projectfile.Load(dir)
+	if err != nil {
+		return nil, err
+	}
+	p := &UpPlan{Dir: dir, File: filepath.Base(path), f: f, Steps: []UpStep{}, Commands: []UpCommand{}, Notes: []string{}}
+	w := &p.work
+	step := func(id, title, detail string) { p.Steps = append(p.Steps, UpStep{ID: id, Title: title, Detail: detail}) }
+	note := func(format string, args ...any) { p.Notes = append(p.Notes, fmt.Sprintf(format, args...)) }
+
+	// ── the site ────────────────────────────────────────────────
+	want := ""
+	switch {
+	case opt.Name != "":
+		want = config.Slugify(opt.Name)
+		if !config.ValidDNSLabel(want) {
+			return nil, fmt.Errorf("%q can't be a site name (letters, digits and dashes)", opt.Name)
+		}
+	case f.Name != "":
+		want = f.Name
+	default:
+		want = config.Slugify(filepath.Base(dir))
+		if !config.ValidDNSLabel(want) {
+			return nil, errors.New("the folder's name can't be a site name: set name in the file or pass --name")
+		}
+	}
+	site := a.upSiteFor(dir, want, f.Type)
+	if site != nil {
+		p.Site = site.Name
+		w.kind = siteKindOf(*site)
+		if site.Name != want {
+			note("This folder is linked as %s already; it keeps that name (the file says %s).", site.Name, want)
+		}
+		if f.Type != "" && f.Type != w.kind {
+			note("%s stays a %s site (the file says %s); unlink and run up again to change it.", site.Name, w.kind, f.Type)
+		}
+	} else {
+		if other := a.State.FindSite(want); other != nil {
+			return nil, fmt.Errorf("the name %s belongs to another folder (%s) — choose another name with --name", want, other.Path)
+		}
+		p.Site, w.newSite = want, true
+		w.kind = f.Type
+		if w.kind == "" {
+			w.kind = DetectProjectKind(dir)
+		}
+	}
+	cur := config.Site{Name: p.Site, Path: dir, Kind: w.kind}
+	if site != nil {
+		cur = *site
+	}
+
+	// Build folder: inside the project, whatever links it goes through.
+	if f.BuildDir != "" {
+		if err := checkBuildDir(dir, f.BuildDir); err != nil {
+			return nil, err
+		}
+		if w.kind == "static" || w.kind == "node" {
+			if filepath.ToSlash(cur.BuildDir) != f.BuildDir {
+				w.buildDir = filepath.FromSlash(f.BuildDir)
+			}
+		} else {
+			note("build_dir is only used by static and Node sites; %s is a PHP site.", p.Site)
+		}
+	}
+	if w.newSite && w.kind == "static" && f.BuildDir == "" {
+		bd, err := ResolveBuildDir(dir, "")
+		if err != nil {
+			return nil, fmt.Errorf("a static site needs its build folder: set build_dir in the file (%v)", err)
+		}
+		w.buildDir = bd
+	}
+
+	// ── runtimes ────────────────────────────────────────────────
+	siteDetail := []string{}
+	if f.PHP != "" {
+		sel, err := phpver.ParseSelector(f.PHP)
+		if err != nil {
+			return nil, err
+		}
+		installed, ierr := phpver.FindInstalled(a.Paths, sel)
+		if ierr != nil {
+			w.installPHP = f.PHP
+			step("php", "Install PHP "+f.PHP, "")
+		}
+		if v := a.SiteVersion(cur); v == "" || !sel.Matches(v) {
+			w.pinPHP = f.PHP
+			label := f.PHP
+			if ierr == nil {
+				label = installed
+			}
+			siteDetail = append(siteDetail, "PHP "+label)
+		}
+	} else if w.kind == "php" && a.SiteVersion(cur) == "" {
+		return nil, errors.New("no PHP is installed yet: run `mullion setup` first, or name a php version in the file")
+	}
+	nodeVersions, _ := nodever.Installed(a.Paths)
+	if f.Node != "" {
+		if _, err := nodever.ParseSelector(f.Node); err != nil {
+			return nil, err
+		}
+		installed, ierr := nodever.FindInstalled(a.Paths, f.Node)
+		if ierr != nil {
+			w.installNode = f.Node
+			step("node", "Install Node "+f.Node, "")
+		}
+		sel, _ := nodever.ParseSelector(f.Node)
+		curNode, cerr := nodever.FindInstalled(a.Paths, a.nodeArgFor(cur))
+		if cerr != nil || !sel.Matches(curNode) {
+			w.pinNode = f.Node
+			label := f.Node
+			if ierr == nil {
+				label = installed
+			}
+			siteDetail = append(siteDetail, "Node "+label)
+		}
+	} else if len(nodeVersions) == 0 && (w.kind == "node" || fileExists(filepath.Join(dir, "package.json"))) {
+		w.installNode = "lts"
+		step("node", "Install Node (the LTS release)", "the project has a package.json and no Node is installed")
+	}
+	if !fileExists(composerShimPath(a.Paths)) && setupUses(f.Setup, "composer") && !(opt.SkipSetup) {
+		w.installComposer = true
+		step("composer", "Install Composer", "the setup commands use it")
+	}
+
+	// ── link or update ─────────────────────────────────────────
+	if f.HTTPS != nil && *f.HTTPS != cur.Secure {
+		w.secure = f.HTTPS
+		if *f.HTTPS {
+			siteDetail = append(siteDetail, "HTTPS on")
+		} else {
+			siteDetail = append(siteDetail, "HTTPS off")
+		}
+	}
+	if f.Domains != nil {
+		norm, err := normalizeAliases(f.Domains, a.State.Host(cur))
+		if err != nil {
+			return nil, err
+		}
+		have := append([]string(nil), cur.Aliases...)
+		sort.Strings(have)
+		if strings.Join(norm, ",") != strings.Join(have, ",") {
+			w.aliases = norm
+			siteDetail = append(siteDetail, "domains "+strings.Join(norm, ", "))
+		}
+		if containsFold(norm, "*") && !a.State.Config.WildcardDNS {
+			note("The * domain needs wildcard DNS to resolve: turn it on with `mullion dns on`.")
+		}
+	}
+	if w.buildDir != "" && !w.newSite {
+		siteDetail = append(siteDetail, "build folder "+filepath.ToSlash(w.buildDir))
+	}
+	host := p.Site + "." + a.State.Config.TLD
+	if w.newSite {
+		d := []string{w.kind + " site"}
+		if w.kind == "php" {
+			d = append(d, "on PHP-FPM until the setup commands are done")
+		}
+		if w.kind == "node" {
+			d = append(d, "its dev server waits until the setup commands are done")
+		}
+		if w.buildDir != "" {
+			d = append(d, "build folder "+filepath.ToSlash(w.buildDir))
+		}
+		step("link", "Link "+dir+" as "+host, strings.Join(append(d, siteDetail...), "; "))
+	} else if len(siteDetail) > 0 {
+		step("site", "Update "+p.Site, strings.Join(siteDetail, "; "))
+	}
+
+	// ── database ───────────────────────────────────────────────
+	if db := f.Database; db != nil {
+		e := upEngines[db.Engine]
+		if e == nil {
+			return nil, fmt.Errorf("unknown database engine %q", db.Engine)
+		}
+		name := upDBName(f, p.Site)
+		if containsFold(e.system, name) {
+			return nil, fmt.Errorf("%s is one of %s's own databases; name the project's database in the file", name, e.label)
+		}
+		d := &upDB{engine: db.Engine, name: name}
+		installed := e.installed(a)
+		switch {
+		case installed == "":
+			d.install, d.create, d.installVersion = true, true, db.Version
+			v := db.Version
+			if v != "" {
+				v = " " + v
+			}
+			step("db-install", "Install "+e.label+v, "")
+		case db.Version != "" && !versionCovers(db.Version, installed):
+			note("%s %s is installed; it is kept for all projects (the file asks for %s).", e.label, installed, db.Version)
+		}
+		if installed != "" {
+			if !e.running() {
+				d.start, d.create = true, true
+				step("db-start", "Start "+e.label, "")
+			} else if dbs, err := e.databases(a); err != nil {
+				d.create = true
+				step("db-create", "Create the database "+name, "if it doesn't exist (the list could not be read: "+printable(err.Error())+")")
+			} else if !containsFold(dbs, name) {
+				d.create = true
+				step("db-create", "Create the database "+name, "")
+			}
+		}
+		if d.create && (d.install || d.start) {
+			step("db-create", "Create the database "+name, "if it doesn't exist")
+		}
+		if d.install || d.start || d.create {
+			w.db = d
+		}
+	}
+
+	// ── services ───────────────────────────────────────────────
+	for _, s := range f.Services {
+		svc := upServices[s]
+		if svc == nil {
+			continue
+		}
+		sw := upServiceWork{name: s}
+		if svc.installed(a) == "" {
+			sw.install = true
+			step("service-"+s, "Install and start "+svc.label, "")
+		} else if !svc.running() {
+			sw.start = true
+			step("service-"+s, "Start "+svc.label, "")
+		}
+		if sw.install || sw.start {
+			w.services = append(w.services, sw)
+		}
+	}
+
+	// ── .env ───────────────────────────────────────────────────
+	secure := cur.Secure
+	if w.secure != nil {
+		secure = *w.secure
+	}
+	envWant := a.upEnvWant(f, p.Site, secure)
+	if !envPresent(dir) {
+		data, err := readEnvExample(dir)
+		switch {
+		case err == nil:
+			w.env = true
+			for _, kv := range envWant {
+				w.envKeys = append(w.envKeys, kv[0])
+			}
+			if laravelProject(dir) && strings.TrimSpace(redis.ParseEnv(string(data))["APP_KEY"]) == "" {
+				w.envKeys = append(w.envKeys, "APP_KEY (new)")
+			}
+			step("env", "Create .env from .env.example", "sets "+strings.Join(w.envKeys, ", "))
+		case !os.IsNotExist(err):
+			note("No .env is created: %s.", printable(err.Error()))
+		}
+	} else {
+		data, err := os.ReadFile(filepath.Join(dir, ".env"))
+		if err == nil {
+			have := redis.ParseEnv(string(data))
+			var diffs []string
+			for _, kv := range envWant {
+				v, ok := have[kv[0]]
+				switch {
+				case ok && v == kv[1]:
+				case isSecretKey(kv[0]):
+					diffs = append(diffs, kv[0]+" differs")
+				case !ok:
+					diffs = append(diffs, kv[0]+" is missing (here: "+printable(kv[1])+")")
+				default:
+					diffs = append(diffs, kv[0]+" is "+printable(v)+" (here: "+printable(kv[1])+")")
+				}
+			}
+			if len(diffs) > 0 {
+				note("Your .env is left as it is; it differs from this machine: %s.", strings.Join(diffs, "; "))
+			}
+		}
+	}
+
+	// ── setup commands ─────────────────────────────────────────
+	if len(f.Setup) > 0 {
+		approved := site != nil && site.SetupHash == f.CommandsHash()
+		switch {
+		case opt.SkipSetup:
+			if !approved {
+				note("The setup commands are skipped (--skip-setup).")
+			}
+		case !approved || opt.ForceSetup:
+			w.setup = true
+			detail := ""
+			if site != nil && site.SetupHash != "" && !approved {
+				detail = "the list changed since it last ran"
+			}
+			step("setup", fmt.Sprintf("Run %d setup command(s) in the project", len(f.Setup)), detail)
+			for _, c := range f.Setup {
+				p.Commands = append(p.Commands, UpCommand{Kind: "setup", Command: c})
+			}
+		}
+	}
+
+	// ── the server and the dev server ──────────────────────────
+	if w.kind == "php" {
+		onFranken := cur.OnFranken() && cur.Franken != nil
+		switch f.Server {
+		case "fpm":
+			if onFranken {
+				w.server = "fpm"
+				step("server", "Switch "+p.Site+" to PHP-FPM", "")
+			}
+		case "frankenphp":
+			if !onFranken || cur.Franken.Worker {
+				w.server = "frankenphp"
+				step("server", "Run "+p.Site+" on FrankenPHP", "after the setup commands")
+			}
+		case "octane":
+			if !octaneRequired(dir) {
+				return nil, errors.New("server: octane needs laravel/octane, which neither composer.lock nor composer.json has — add it (mullion octane install) or change the server")
+			}
+			fr := config.Franken{}
+			if onFranken {
+				fr = *cur.Franken
+			}
+			w.octaneWorkers, w.octaneWatch = fr.WorkerCount(), fr.AutoReload()
+			if f.Octane != nil && f.Octane.Workers > 0 {
+				w.octaneWorkers = f.Octane.Workers
+			}
+			if f.Octane != nil && f.Octane.Watch != nil {
+				w.octaneWatch = *f.Octane.Watch
+			}
+			if !onFranken || !fr.Worker || fr.WorkerCount() != w.octaneWorkers || fr.AutoReload() != w.octaneWatch {
+				w.server = "octane"
+				watch := "auto reload on"
+				if !w.octaneWatch {
+					watch = "auto reload off"
+				}
+				step("server", "Run "+p.Site+" on Laravel Octane (FrankenPHP)",
+					fmt.Sprintf("%d workers, %s; after the setup commands", w.octaneWorkers, watch))
+			}
+		case "":
+			if w.newSite && a.State.Config.DefaultServer == frankenServer {
+				w.server = "default"
+				step("server", "Run "+p.Site+" on FrankenPHP (your default server)", "after the setup commands")
+			}
+		}
+	} else if f.Server != "" {
+		note("server is for PHP sites; %s is a %s site.", p.Site, w.kind)
+	}
+	if w.kind == "node" && cur.Mode != "build" && (w.newSite || (cur.DevPaused && w.setup && cur.SetupHash == "")) {
+		w.startDevServer = true
+		step("dev", "Start the dev server", "after the setup commands")
+	}
+
+	// ── workers ────────────────────────────────────────────────
+	inFile := map[string]bool{}
+	for _, fw := range f.Workers {
+		inFile[strings.ToLower(fw.Name)] = true
+		var marked, same *config.Worker
+		for i := range cur.Workers {
+			cw := &cur.Workers[i]
+			if !strings.EqualFold(cw.Name, fw.Name) {
+				continue
+			}
+			if cw.FromFile && marked == nil {
+				marked = cw
+			} else if !cw.FromFile && cw.Command == fw.Command && same == nil {
+				same = cw
+			}
+		}
+		cmd := UpCommand{Kind: "worker", Name: fw.Name, Command: fw.Command, AutoStart: fw.AutoStart}
+		switch {
+		case marked != nil:
+			if marked.Command != fw.Command || marked.AutoStart != fw.AutoStart {
+				w.updateWorkers = append(w.updateWorkers, upWorkerChange{id: marked.ID, w: fw})
+				step("worker", "Update worker "+fw.Name, "")
+				p.Commands = append(p.Commands, cmd)
+			}
+		case same != nil:
+			w.adoptWorkers = append(w.adoptWorkers, same.ID)
+			step("worker", "Worker "+fw.Name+" exists already", "it follows mullion.yml from now on")
+			if same.AutoStart != fw.AutoStart {
+				w.updateWorkers = append(w.updateWorkers, upWorkerChange{id: same.ID, w: fw})
+				p.Commands = append(p.Commands, cmd)
+			}
+		default:
+			w.addWorkers = append(w.addWorkers, fw)
+			auto := ""
+			if fw.AutoStart {
+				auto = "starts with the stack"
+			}
+			step("worker", "Add worker "+fw.Name, auto)
+			p.Commands = append(p.Commands, cmd)
+		}
+	}
+	for _, cw := range cur.Workers {
+		if cw.FromFile && !inFile[strings.ToLower(cw.Name)] {
+			w.removeWorkers = append(w.removeWorkers, cw.ID)
+			step("worker", "Remove worker "+cw.Name, "it left mullion.yml")
+		}
+	}
+
+	p.Hash = upHash(raw, p)
+	return p, nil
+}
+
+func setupUses(cmds []string, tool string) bool {
+	for _, c := range cmds {
+		if first, _, _ := strings.Cut(strings.TrimSpace(c), " "); strings.EqualFold(first, tool) {
+			return true
+		}
+	}
+	return false
+}
+
+// upHash covers the file's bytes and the plan shown, each part tagged
+// and length-prefixed.
+func upHash(raw []byte, p *UpPlan) string {
+	h := sha256.New()
+	put := func(b []byte) {
+		var n [8]byte
+		binary.BigEndian.PutUint64(n[:], uint64(len(b)))
+		h.Write(n[:])
+		h.Write(b)
+	}
+	h.Write([]byte("mullion-up-v1\x00"))
+	put(raw)
+	shown, _ := json.Marshal(struct {
+		Site, Dir, File string
+		Steps           []UpStep
+		Commands        []UpCommand
+		Notes           []string
+	}{p.Site, p.Dir, p.File, p.Steps, p.Commands, p.Notes})
+	put(shown)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// upSite finds the plan's site in the current state (nil when unlinked
+// meanwhile).
+func (a *App) upSite(p *UpPlan) *config.Site {
+	if s := a.State.FindSite(p.Site); s != nil && strings.EqualFold(filepath.Clean(s.Path), p.Dir) {
+		return s
+	}
+	return nil
+}
+
+// RunUp applies a plan from PlanUp, in order, printing what it does and
+// the setup commands' output to out; progress gets a short line before
+// each step. It stops at the first failure: running up again continues.
+// The caller's state must be saved: RunUp reads it from disk again.
+func (a *App) RunUp(ctx context.Context, p *UpPlan, out io.Writer, progress func(string)) error {
+	if p == nil || p.f == nil {
+		return errors.New("no plan to run")
+	}
+	if out == nil {
+		out = io.Discard
+	}
+	say := func(s string) {
+		fmt.Fprintln(out, "→ "+s)
+		if progress != nil {
+			progress(s)
+		}
+	}
+	if progress == nil {
+		progress = func(string) {}
+	}
+	w := p.work
+	f := p.f
+	reload := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return a.reloadState()
+	}
+	site := func() (*config.Site, error) {
+		if s := a.upSite(p); s != nil {
+			return s, nil
+		}
+		return nil, fmt.Errorf("%s is no longer linked to %s", p.Site, p.Dir)
+	}
+	if err := reload(); err != nil {
+		return err
+	}
+
+	// 1. Runtimes.
+	if w.installPHP != "" {
+		sel, _ := phpver.ParseSelector(w.installPHP)
+		if _, err := phpver.FindInstalled(a.Paths, sel); err != nil {
+			say("Installing PHP " + w.installPHP + "…")
+			rel, err := phpResolve(ctx, sel)
+			if err != nil {
+				return err
+			}
+			if _, err := phpInstall(ctx, a.Paths, rel); err != nil {
+				return err
+			}
+			if err := reload(); err != nil {
+				return err
+			}
+			if a.State.Config.GlobalPHP == "" {
+				if err := a.UseGlobal(rel.Version); err != nil {
+					return err
+				}
+				if err := a.State.Save(); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if w.installNode != "" {
+		if _, err := nodever.FindInstalled(a.Paths, w.installNode); err != nil || w.installNode == "lts" {
+			if vs, _ := nodever.Installed(a.Paths); w.installNode != "lts" || len(vs) == 0 {
+				say("Installing Node " + w.installNode + "…")
+				rel, err := nodeResolve(ctx, w.installNode)
+				if err != nil {
+					return err
+				}
+				if _, err := nodeInstall(ctx, a.Paths, rel); err != nil {
+					return err
+				}
+				if err := reload(); err != nil {
+					return err
+				}
+				if a.State.Config.GlobalNode == "" {
+					if err := upActivateNode(a, rel.Version); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
+	if w.installComposer && !fileExists(composerShimPath(a.Paths)) {
+		say("Installing Composer…")
+		if err := composerInstall(ctx, a); err != nil {
+			return err
+		}
+		if err := reload(); err != nil {
+			return err
+		}
+	}
+
+	// 2. Link or update the site.
+	if w.newSite {
+		if s := a.upSite(p); s == nil {
+			if other := a.State.FindSite(p.Site); other != nil {
+				return fmt.Errorf("the name %s was taken meanwhile by %s — run up again", p.Site, other.Path)
+			}
+			say("Linking " + p.Dir + " as " + p.Site + "." + a.State.Config.TLD + "…")
+			ns := config.Site{Name: p.Site, Path: p.Dir, Kind: w.kind, BuildDir: w.buildDir}
+			if w.kind == "node" {
+				ns.DevPort = devserver.AssignPort(a.State.Sites)
+				ns.DevPaused = true // until the setup commands are done
+			}
+			a.State.AddSite(ns)
+		}
+	}
+	s, err := site()
+	if err != nil {
+		return err
+	}
+	changed := w.newSite
+	turnedSecure := false
+	if w.pinPHP != "" {
+		sel, _ := phpver.ParseSelector(w.pinPHP)
+		full, err := phpver.FindInstalled(a.Paths, sel)
+		if err != nil {
+			return err
+		}
+		if !sel.Matches(a.SiteVersion(*s)) {
+			s.PHP, changed = full, true
+		}
+	}
+	if w.pinNode != "" {
+		full, err := nodever.FindInstalled(a.Paths, w.pinNode)
+		if err != nil {
+			return err
+		}
+		if s.Node != full {
+			s.Node, changed = full, true
+			if s.Kind == "node" {
+				devserver.Stop(a.Paths, s.Name) // it restarts on the new Node
+			}
+		}
+	}
+	if w.secure != nil && s.Secure != *w.secure {
+		s.Secure, changed = *w.secure, true
+		turnedSecure = *w.secure
+	}
+	if w.aliases != nil {
+		s.Aliases, changed = w.aliases, true
+	}
+	if w.buildDir != "" && s.BuildDir != w.buildDir {
+		if err := checkBuildDir(p.Dir, filepath.ToSlash(w.buildDir)); err != nil {
+			return err
+		}
+		s.BuildDir, changed = w.buildDir, true
+	}
+	if changed {
+		if !w.newSite {
+			say("Updating " + p.Site + "…")
+		}
+		if err := a.State.Save(); err != nil {
+			return err
+		}
+		a.Progress = progress
+		if err := upApply(a); err != nil {
+			return err
+		}
+		if turnedSecure {
+			if err := upTrustCA(a); err != nil {
+				fmt.Fprintln(out, "note:", err)
+			}
+		}
+	}
+
+	// 3. Database.
+	if d := w.db; d != nil {
+		e := upEngines[d.engine]
+		if err := reload(); err != nil {
+			return err
+		}
+		if d.install && e.installed(a) == "" {
+			v := d.installVersion
+			if v != "" {
+				v = " " + v
+			}
+			say("Installing " + e.label + v + "…")
+			if err := e.install(ctx, a, d.installVersion, progress); err != nil {
+				return err
+			}
+			if err := reload(); err != nil {
+				return err
+			}
+		}
+		if e.installed(a) == "" {
+			return fmt.Errorf("%s is not installed", e.label)
+		}
+		if !e.running() {
+			say("Starting " + e.label + "…")
+			if err := e.start(a); err != nil {
+				return err
+			}
+			if err := reload(); err != nil {
+				return err
+			}
+		}
+		if d.create {
+			say("Creating the database " + d.name + " (if it doesn't exist)…")
+			if err := e.create(a, d.name); err != nil {
+				return err
+			}
+		}
+	}
+
+	// 4. Services.
+	for _, sw := range w.services {
+		svc := upServices[sw.name]
+		if err := reload(); err != nil {
+			return err
+		}
+		if svc.installed(a) == "" {
+			say("Installing " + svc.label + "…")
+			if err := svc.install(ctx, a, progress); err != nil {
+				return err
+			}
+			if err := reload(); err != nil {
+				return err
+			}
+		}
+		if !svc.running() {
+			say("Starting " + svc.label + "…")
+			if err := svc.start(a); err != nil {
+				return err
+			}
+		}
+	}
+
+	// 5. .env, created once from .env.example; never edited after.
+	if w.env && !envPresent(p.Dir) {
+		if err := reload(); err != nil {
+			return err
+		}
+		s, err := site()
+		if err != nil {
+			return err
+		}
+		data, err := readEnvExample(p.Dir)
+		if err != nil {
+			return fmt.Errorf("creating .env: %w", err)
+		}
+		values := a.upEnvWant(f, s.Name, s.Secure)
+		if laravelProject(p.Dir) && strings.TrimSpace(redis.ParseEnv(string(data))["APP_KEY"]) == "" {
+			values = append(values, [2]string{"APP_KEY", newAppKey()})
+		}
+		text, err := setEnvValues(string(data), values)
+		if err != nil {
+			return fmt.Errorf("creating .env: %w", err)
+		}
+		say("Creating .env from .env.example…")
+		if err := createEnvFile(p.Dir, []byte(text)); err != nil {
+			return fmt.Errorf("creating .env: %w", err)
+		}
+	}
+
+	// 6. Setup commands, in order, stopping at the first failure.
+	if w.setup {
+		for i, c := range f.Setup {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			say(fmt.Sprintf("Setup %d/%d: %s", i+1, len(f.Setup), c))
+			code, err := upRunCommand(ctx, a, p.Site, c, out)
+			if err != nil {
+				return fmt.Errorf("setup command %d (%s): %w", i+1, c, err)
+			}
+			if code != 0 {
+				return fmt.Errorf("setup command %d failed with exit code %d: %s — fix it and run mullion up again", i+1, code, c)
+			}
+		}
+		if err := reload(); err != nil {
+			return err
+		}
+		s, err := site()
+		if err != nil {
+			return err
+		}
+		s.SetupHash = f.CommandsHash()
+		if err := a.State.Save(); err != nil {
+			return err
+		}
+	}
+
+	// 7. The server, and the dev server.
+	if w.server != "" {
+		if err := reload(); err != nil {
+			return err
+		}
+		if _, err := site(); err != nil {
+			return err
+		}
+		if (w.server == "octane" || w.server == "frankenphp") && laravelProject(p.Dir) && !fileExists(filepath.Join(p.Dir, "vendor", "autoload.php")) {
+			return fmt.Errorf("vendor/ is missing, so %s can't start yet: run composer install (or add it to setup in the file), then mullion up again", w.server)
+		}
+		switch w.server {
+		case "octane":
+			say(fmt.Sprintf("Starting Laravel Octane (%d workers)…", w.octaneWorkers))
+		case "fpm":
+			say("Switching to PHP-FPM…")
+		default:
+			say("Starting FrankenPHP…")
+		}
+		if err := upServer(ctx, a, p.Site, w.server, w.octaneWorkers, w.octaneWatch, progress); err != nil {
+			return err
+		}
+	}
+	if w.startDevServer {
+		if err := reload(); err != nil {
+			return err
+		}
+		s, err := site()
+		if err != nil {
+			return err
+		}
+		if s.DevPaused {
+			say("Starting the dev server…")
+			s.DevPaused = false
+			if err := a.State.Save(); err != nil {
+				return err
+			}
+			a.Progress = progress
+			if err := upApply(a); err != nil {
+				return err
+			}
+		}
+	}
+
+	// 8. Workers, now that the project can run them.
+	if len(w.addWorkers)+len(w.updateWorkers)+len(w.adoptWorkers)+len(w.removeWorkers) > 0 {
+		if err := reload(); err != nil {
+			return err
+		}
+		if err := a.upWorkers(p, say); err != nil {
+			return err
+		}
+		a.Progress = progress
+		if err := upApply(a); err != nil { // the supervisor (agent) runs them
+			return err
+		}
+	}
+	return nil
+}
+
+// upWorkers adds, updates and removes the file's workers. Hand-made
+// workers are never touched (an adopted one only gets the mark).
+func (a *App) upWorkers(p *UpPlan, say func(string)) error {
+	w := p.work
+	s := a.upSite(p)
+	if s == nil {
+		return fmt.Errorf("%s is no longer linked to %s", p.Site, p.Dir)
+	}
+	idx := func(id string) int {
+		for i := range s.Workers {
+			if s.Workers[i].ID == id {
+				return i
+			}
+		}
+		return -1
+	}
+	var restart []config.Worker
+	for _, id := range w.adoptWorkers {
+		if i := idx(id); i >= 0 {
+			s.Workers[i].FromFile = true
+		}
+	}
+	for _, ch := range w.updateWorkers {
+		i := idx(ch.id)
+		if i < 0 {
+			continue
+		}
+		say("Updating worker " + ch.w.Name + "…")
+		old := s.Workers[i]
+		s.Workers[i].Command, s.Workers[i].AutoStart, s.Workers[i].FromFile = ch.w.Command, ch.w.AutoStart, true
+		if old.Command != ch.w.Command && workers.Running(a.Paths, s.Name, old.ID) {
+			restart = append(restart, s.Workers[i])
+		}
+	}
+	var started []config.Worker
+	for _, fw := range w.addWorkers {
+		say("Adding worker " + fw.Name + "…")
+		nw := config.Worker{Name: fw.Name, Kind: workerKind(fw.Command), Command: fw.Command, AutoStart: fw.AutoStart, FromFile: true}
+		if err := normalizeWorker(&nw); err != nil {
+			return err
+		}
+		nw.ID = newWorkerID(s, nw.Name)
+		s.Workers = append(s.Workers, nw)
+		if nw.AutoStart {
+			started = append(started, nw)
+		}
+	}
+	var gone []string
+	for _, id := range w.removeWorkers {
+		if i := idx(id); i >= 0 && s.Workers[i].FromFile {
+			say("Removing worker " + s.Workers[i].Name + "…")
+			s.Workers = append(s.Workers[:i], s.Workers[i+1:]...)
+			gone = append(gone, id)
+		}
+	}
+	// Saved first: a removed worker must be out of the config before it
+	// is stopped, or the supervisor would start it again.
+	if err := a.State.Save(); err != nil {
+		return err
+	}
+	site := *s
+	for _, id := range gone {
+		if err := workers.Forget(a.Paths, site.Name, id); err != nil {
+			return err
+		}
+	}
+	env := a.SiteEnv(site)
+	for _, wk := range restart {
+		if err := workers.Stop(a.Paths, site.Name, wk.ID); err != nil {
+			return err
+		}
+		if err := upStartWorker(a.Paths, site, wk, env); err != nil {
+			return err
+		}
+	}
+	for _, wk := range started {
+		if err := upStartWorker(a.Paths, site, wk, env); err != nil {
+			return err
+		}
+	}
+	return nil
+}
