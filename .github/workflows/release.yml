@@ -35,7 +35,7 @@ jobs:
 
       - name: Package
         shell: pwsh
-        run: Compress-Archive -Path mullion.exe -DestinationPath "mullion-$env:TAG-windows-amd64.zip"
+        run: Compress-Archive -Path mullion.exe,LICENSE,THIRD_PARTY_NOTICES.md -DestinationPath "mullion-$env:TAG-windows-amd64.zip"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -68,9 +68,11 @@ jobs:
         run: |
           mkdir -p pkg-arm64 pkg-amd64
           cp mullion-arm64 pkg-arm64/mullion
+          cp LICENSE THIRD_PARTY_NOTICES.md pkg-arm64/
           cp mullion-amd64 pkg-amd64/mullion
-          tar -czf "mullion-${TAG}-darwin-arm64.tar.gz" -C pkg-arm64 mullion
-          tar -czf "mullion-${TAG}-darwin-amd64.tar.gz" -C pkg-amd64 mullion
+          cp LICENSE THIRD_PARTY_NOTICES.md pkg-amd64/
+          tar -czf "mullion-${TAG}-darwin-arm64.tar.gz" -C pkg-arm64 mullion LICENSE THIRD_PARTY_NOTICES.md
+          tar -czf "mullion-${TAG}-darwin-amd64.tar.gz" -C pkg-amd64 mullion LICENSE THIRD_PARTY_NOTICES.md
 
       - uses: actions/upload-artifact@v4
         with:

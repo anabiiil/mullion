@@ -1,4 +1,4 @@
 // Package version is the single source of truth for Mullion's version.
 package version
 
-const Number = "2.7.0"
+const Number = "2.8.0"
