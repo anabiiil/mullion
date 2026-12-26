@@ -92,6 +92,29 @@ func TestFindSymlinks(t *testing.T) {
 	if _, err := Find(dir); err == nil || errors.Is(err, ErrNotFound) {
 		t.Fatalf("dangling symlink: %v", err)
 	}
+
+	// Names that come from the repository must not reach the terminal raw:
+	// a link whose target spells an escape sequence.
+	os.Remove(link)
+	hostile := filepath.Join(dir, "gone\x1b[2J\u202e.yml")
+	if err := os.Symlink(hostile, link); err != nil {
+		t.Fatal(err)
+	}
+	_, err = Find(dir)
+	if err == nil {
+		t.Fatal("dangling hostile link accepted")
+	}
+	assertPrintable(t, err.Error())
+	os.Remove(link)
+	if err := os.Symlink(filepath.Join(outside, "evil\x1b[2J\u202e.yml"), link); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(outside, "evil\x1b[2J\u202e.yml"), "version: 1\n")
+	_, err = Find(dir)
+	if err == nil || !strings.Contains(err.Error(), "outside") {
+		t.Fatalf("hostile link out of the project: %v", err)
+	}
+	assertPrintable(t, err.Error())
 }
 
 func TestFindSymlinkedProjectDirIsFine(t *testing.T) {
@@ -146,4 +169,14 @@ func TestLoadSizeLimit(t *testing.T) {
 	write(t, filepath.Join(dir, "mullion.yml"), "version: 1\n# "+strings.Repeat("x", MaxSize)+"\n")
 	_, _, err := Load(dir)
 	expectError(t, err, 0, "256 KB")
+}
+
+func assertPrintable(t *testing.T, s string) {
+	t.Helper()
+	for _, r := range s {
+		if r < ' ' || r == 0x7f || (r >= 0x80 && r <= 0x9f) || (r >= 0x200b && r <= 0x200f) || (r >= 0x2028 && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) || r == 0xfeff {
+			t.Errorf("error text carries %U: %q", r, s)
+			return
+		}
+	}
 }

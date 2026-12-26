@@ -78,7 +78,7 @@ func TestRoundTrip(t *testing.T) {
 		`echo 'it''s'`,
 		`*`, `&anchor x`, `!tag x`, `- dash`, `? q`, `[a, b]`, `{a: b}`, `@at`, "`tick`", `%percent`,
 		`true`, `null`, `~`, `123`, `1.5`, `0x10`, `yes`, `no`, `on`, `off`, `---`, `...`,
-		` leading space`, `trailing space `, "tab\there",
+		` leading space`, `trailing space `,
 		`déjà vu ünï 日本語`, `a #b`, `a: b`, `key: value`, `"quoted"`, `'single'`, `\backslash`, `$HOME && rm -rf "$x"`,
 		"php artisan queue:work --tries=3 --sleep=1",
 	}
@@ -93,7 +93,7 @@ func TestRoundTrip(t *testing.T) {
 		Setup:    nasty,
 	}
 	for i, c := range nasty {
-		f.Workers = append(f.Workers, Worker{Name: "w" + itoa(i+1) + " " + strings.ReplaceAll(c, "\t", " "), Command: c, AutoStart: i%2 == 0})
+		f.Workers = append(f.Workers, Worker{Name: "w" + itoa(i+1) + " " + c, Command: c, AutoStart: i%2 == 0})
 	}
 	data, err := f.Marshal()
 	if err != nil {

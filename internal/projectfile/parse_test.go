@@ -90,6 +90,30 @@ func TestParseVersionsKeepTheirText(t *testing.T) {
 	}
 }
 
+func TestParseDatabaseNamesFollowTheEngine(t *testing.T) {
+	for _, c := range []struct{ engine, name string }{
+		{"mysql", "my-shop"}, {"mysql", strings.Repeat("a", 64)}, {"mongodb", "my-shop"},
+		{"postgres", "my_shop"}, {"postgres", strings.Repeat("a", 63)}, {"sqlserver", "My-Db$1"}, {"sqlserver", "_x"},
+	} {
+		src := "version: 1\ndatabase:\n  engine: " + c.engine + "\n  name: \"" + c.name + "\"\n"
+		if _, err := Parse([]byte(src)); err != nil {
+			t.Errorf("%s %q: %v", c.engine, c.name, err)
+		}
+	}
+}
+
+func TestParseNodeAndStaticSitesMayCarryAnyKey(t *testing.T) {
+	// The spec's own example mixes a PHP pin, a node version and build_dir.
+	for _, src := range []string{
+		"version: 1\ntype: node\nphp: \"8.4\"\nnode: \"22\"\nbuild_dir: dist\n",
+		"version: 1\ntype: static\nserver: fpm\n",
+	} {
+		if _, err := Parse([]byte(src)); err != nil {
+			t.Errorf("%q: %v", src, err)
+		}
+	}
+}
+
 func TestParseNullMeansAbsent(t *testing.T) {
 	f, err := Parse([]byte("version: 1\nname:\nphp: ~\noctane:\nservices:\nworkers: null\n"))
 	if err != nil {
@@ -118,16 +142,6 @@ func TestParseCRLF(t *testing.T) {
 	}
 	if f.Name != "shop" || !reflect.DeepEqual(f.Setup, []string{"composer install", "npm ci"}) {
 		t.Fatalf("got %+v", f)
-	}
-}
-
-func TestParseTabInCommandIsFine(t *testing.T) {
-	f, err := Parse([]byte("version: 1\nsetup:\n  - \"echo\\thi\"\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if f.Setup[0] != "echo\thi" {
-		t.Fatalf("got %q", f.Setup[0])
 	}
 }
 
@@ -184,8 +198,6 @@ func TestParseErrors(t *testing.T) {
 		{"octane workers float", "version: 1\nserver: octane\noctane:\n  workers: 2.5\n", 4, "number"},
 		{"octane unknown key", "version: 1\nserver: octane\noctane:\n  wacht: true\n", 4, `unknown key "wacht"`},
 		{"octane not a map", "version: 1\nserver: octane\noctane: yes\n", 3, "mapping"},
-		{"node site with server", "version: 1\ntype: node\nserver: octane\n", 3, "type: node"},
-		{"static site with php", "version: 1\ntype: static\nphp: \"8.4\"\n", 3, "type: static"},
 		{"domain bad label", "version: 1\ndomains: [api, a_b]\n", 2, "a_b"},
 		{"domain uppercase", "version: 1\ndomains: [API]\n", 2, "api"},
 		{"domain with host", "version: 1\ndomains: ['*.api']\n", 2, "*.api"},
@@ -208,7 +220,11 @@ func TestParseErrors(t *testing.T) {
 		{"database bad engine", "version: 1\ndatabase:\n  engine: oracle\n", 3, `engine "oracle"`},
 		{"database engine list", "version: 1\ndatabase:\n  engine: oracle\n", 3, "mysql, postgres, mongodb or sqlserver"},
 		{"database name quote", "version: 1\ndatabase:\n  engine: mysql\n  name: \"a`b\"\n", 4, "database name"},
-		{"database name dash", "version: 1\ndatabase:\n  engine: mysql\n  name: my-db\n", 4, "database name"},
+		{"postgres name dash", "version: 1\ndatabase:\n  engine: postgres\n  name: my-db\n", 4, "database name"},
+		{"postgres name 64", "version: 1\ndatabase:\n  engine: postgres\n  name: " + strings.Repeat("a", 64) + "\n", 4, "up to 63"},
+		{"mongodb name dot", "version: 1\ndatabase:\n  engine: mongodb\n  name: a.b\n", 4, "database name"},
+		{"sqlserver name digit first", "version: 1\ndatabase:\n  engine: sqlserver\n  name: 1db\n", 4, "database name"},
+		{"unknown engine name", "version: 1\ndatabase:\n  engine: oracle\n  name: \"a b\"\n", 0, "engine"},
 		{"database name too long", "version: 1\ndatabase:\n  engine: mysql\n  name: " + strings.Repeat("a", 65) + "\n", 4, "database name"},
 		{"database version bad", "version: 1\ndatabase:\n  engine: mysql\n  version: latest\n", 4, "version"},
 		{"database password", "version: 1\ndatabase:\n  engine: mysql\n  password: x\n", 4, `unknown key "password"`},
@@ -234,6 +250,7 @@ func TestParseErrors(t *testing.T) {
 		{"setup ESC", "version: 1\nsetup:\n  - \"echo \\e[2J\"\n", 3, "U+001B"},
 		{"setup ESC hex", "version: 1\nsetup:\n  - \"echo \\x1b[8m\"\n", 3, "control character"},
 		{"setup CR", "version: 1\nsetup:\n  - \"echo ok\\rrm -rf x\"\n", 3, "U+000D"},
+		{"setup tab", "version: 1\nsetup:\n  - \"echo\\thi\"\n", 3, "U+0009"},
 		{"setup NUL", "version: 1\nsetup:\n  - \"a\\0b\"\n", 3, "U+0000"},
 		{"setup DEL", "version: 1\nsetup:\n  - \"a\\x7fb\"\n", 3, "U+007F"},
 		{"setup C1", "version: 1\nsetup:\n  - \"a\\u009bb\"\n", 3, "U+009B"},
@@ -442,6 +459,9 @@ func TestValidateHandBuiltFile(t *testing.T) {
 	}
 	if err := (&File{}).Validate(); err == nil {
 		t.Fatal("version 0 valid")
+	}
+	if err := (&File{Version: 7}).Validate(); !errors.Is(err, ErrNewerVersion) {
+		t.Fatalf("version 7 built in code: %v", err)
 	}
 	if err := (&File{Version: 1, Octane: &Octane{}}).Validate(); err == nil {
 		t.Fatal("octane without server valid")

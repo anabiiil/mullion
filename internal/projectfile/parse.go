@@ -84,7 +84,9 @@ func (f *File) Validate() error {
 	if len(vp) == 0 {
 		return nil
 	}
-	return newParseError("", vp, nil)
+	pe := newParseError("", vp, nil)
+	pe.newer = f.Version > CurrentVersion
+	return pe
 }
 
 func newParseError(file string, vp []vproblem, lines map[string]int) *ParseError {
@@ -593,7 +595,17 @@ type vproblem struct {
 
 var (
 	versionRE = regexp.MustCompile(`^[0-9]{1,4}(\.[0-9]{1,4}){0,2}$`)
-	dbNameRE  = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
+	// Database names follow what each engine's own package accepts when it
+	// creates a database (internal/mysql, postgres, mongodb, mssql), so a
+	// name that is valid here is not refused later. An unknown engine is
+	// reported on its own; the loosest rule applies meanwhile.
+	dbNameRE = map[string]*regexp.Regexp{
+		"mysql":     regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`),
+		"postgres":  regexp.MustCompile(`^[A-Za-z0-9_]{1,63}$`),
+		"mongodb":   regexp.MustCompile(`^[A-Za-z0-9_-]{1,63}$`),
+		"sqlserver": regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_\-$@#]{0,127}$`),
+	}
+	dbNameAnyRE = regexp.MustCompile(`^[A-Za-z0-9_$@#-]{1,128}$`)
 )
 
 type validator struct{ probs []vproblem }
@@ -611,6 +623,8 @@ func validate(f *File) []vproblem {
 	switch {
 	case f.Version == 0:
 		v.add("version", "version is missing; start the file with `version: 1`")
+	case f.Version > CurrentVersion:
+		v.add("version", "needs a newer Mullion: this file is version %d and this Mullion reads up to version %d (run `mullion upgrade`)", f.Version, CurrentVersion)
 	case f.Version != CurrentVersion:
 		v.add("version", "version %d is not valid; this Mullion reads version %d", f.Version, CurrentVersion)
 	}
@@ -623,16 +637,6 @@ func validate(f *File) []vproblem {
 	v.version("php", "php", f.PHP)
 	v.version("node", "node", f.Node)
 
-	if f.Type == "node" || f.Type == "static" {
-		for _, k := range [...]struct{ path, set string }{{"php", f.PHP}, {"server", f.Server}} {
-			if k.set != "" {
-				v.add(k.path, "%s applies to PHP sites, but this file says type: %s; remove %s or change the type", k.path, f.Type, k.path)
-			}
-		}
-		if f.Octane != nil {
-			v.add("octane", "octane applies to PHP sites, but this file says type: %s; remove octane or change the type", f.Type)
-		}
-	}
 	if f.Octane != nil {
 		if f.Server != "octane" {
 			have := "no server is set"
@@ -749,9 +753,30 @@ func (v *validator) database(db *Database) {
 		v.oneOf("database.engine", "database engine", db.Engine, Engines)
 	}
 	v.version("database.version", "database version", db.Version)
-	if v.plain("database.name", "database name", db.Name) && db.Name != "" && !dbNameRE.MatchString(db.Name) {
-		v.add("database.name", "database name %s is not allowed; use letters, digits and underscores, up to 64 characters", show(db.Name))
+	if v.plain("database.name", "database name", db.Name) && db.Name != "" {
+		re, known := dbNameRE[db.Engine]
+		if !known {
+			re = dbNameAnyRE
+		}
+		if !re.MatchString(db.Name) {
+			v.add("database.name", "database name %s is not allowed for %s; use %s", show(db.Name), engineLabel(db.Engine), dbNameHelp[db.Engine])
+		}
 	}
+}
+
+var dbNameHelp = map[string]string{
+	"mysql":     "letters, digits, underscores and dashes, up to 64 characters",
+	"postgres":  "letters, digits and underscores, up to 63 characters",
+	"mongodb":   "letters, digits, underscores and dashes, up to 63 characters",
+	"sqlserver": "a letter or underscore, then letters, digits and _ - $ @ #, up to 128 characters",
+	"":          "letters, digits, underscores and dashes",
+}
+
+func engineLabel(e string) string {
+	if e == "" {
+		return "a database"
+	}
+	return e
 }
 
 func (v *validator) services(ss []string) {
@@ -829,7 +854,7 @@ func (v *validator) command(path, label, c string) {
 }
 
 // badText describes the first character of s that must not appear in the
-// file, or returns "" when s is clean. Control characters (ESC, CR, NUL,
+// file, or returns "" when s is clean. Control characters (ESC, CR, tab, NUL,
 // DEL, C1), invisible and bidirectional format characters, and line and
 // paragraph separators could hide part of a command in a terminal.
 func badText(s string, command bool) string {
@@ -841,8 +866,6 @@ func badText(s string, command bool) string {
 			}
 		case r == '\n' && command:
 			return fmt.Sprintf("must be one line (it has a line break at position %d); write each command as its own list entry", pos(s, i))
-		case r == '\t' && command:
-			continue
 		case unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp):
 			return fmt.Sprintf("contains the control character %s at position %d; control characters can hide text in a terminal", runeName(r), pos(s, i))
 		}

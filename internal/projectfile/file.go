@@ -41,7 +41,9 @@ var (
 
 // File is the content of a mullion.yml. The zero value of a field means
 // "not set": the applier then keeps the project's current value or the
-// default. Pointers distinguish "false" from "not set".
+// default. Pointers distinguish "false" from "not set". A nil and an
+// empty list mean the same; Parse always returns nil for an empty one, so
+// compare files made in code after dropping empty lists.
 type File struct {
 	Version  int
 	Name     string // site name, a DNS label; default: the folder's name
@@ -90,6 +92,25 @@ var ErrNewerVersion = errors.New("the project file needs a newer Mullion")
 // fileNames are the accepted names; having both is an error.
 var fileNames = [...]string{"mullion.yml", "mullion.yaml"}
 
+// safeError is an error about the file system whose text may carry
+// names taken from the repository (a symlink's target); the text is made
+// printable, the cause is kept for errors.Is and errors.As.
+type safeError struct {
+	msg string
+	err error
+}
+
+func (e *safeError) Error() string { return e.msg }
+func (e *safeError) Unwrap() error { return e.err }
+
+func fsErr(cause error, format string, args ...any) error {
+	msg := fmt.Sprintf(format, args...)
+	if cause != nil {
+		msg += ": " + cause.Error()
+	}
+	return &safeError{msg: clean(msg), err: cause}
+}
+
 // Find returns the path of dir's project file. It returns ErrNotFound
 // when there is none, an error when both mullion.yml and mullion.yaml
 // exist, and an error when the file is a symlink that leaves the project
@@ -108,14 +129,14 @@ func find(dir string) (path, real string, err error) {
 		if _, err := os.Lstat(p); err == nil {
 			found = append(found, p)
 		} else if !errors.Is(err, os.ErrNotExist) {
-			return "", "", fmt.Errorf("cannot look for %s: %w", n, err)
+			return "", "", fsErr(err, "cannot look for %s", n)
 		}
 	}
 	switch len(found) {
 	case 0:
 		return "", "", ErrNotFound
 	case 2:
-		return "", "", fmt.Errorf("both mullion.yml and mullion.yaml exist in %s; keep one of them", dir)
+		return "", "", fsErr(nil, "both mullion.yml and mullion.yaml exist in %s; keep one of them", dir)
 	}
 	path = found[0]
 	real, err = resolveInside(dir, path)
@@ -131,22 +152,22 @@ func resolveInside(dir, path string) (string, error) {
 	name := filepath.Base(path)
 	realDir, err := filepath.EvalSymlinks(dir)
 	if err != nil {
-		return "", fmt.Errorf("cannot read the project folder %s: %w", dir, err)
+		return "", fsErr(err, "cannot read the project folder %s", dir)
 	}
 	real, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		return "", fmt.Errorf("%s is a link to something that does not exist or cannot be followed: %w", name, err)
+		return "", fsErr(err, "%s is a link to something that does not exist or cannot be followed", name)
 	}
 	rel, err := filepath.Rel(realDir, real)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return "", fmt.Errorf("%s is a link to a file outside the project folder (%s); copy the file into the project instead", name, real)
+		return "", fsErr(nil, "%s is a link to a file outside the project folder (%s); copy the file into the project instead", name, show(real))
 	}
 	fi, err := os.Stat(real)
 	if err != nil {
-		return "", fmt.Errorf("cannot read %s: %w", name, err)
+		return "", fsErr(err, "cannot read %s", name)
 	}
 	if !fi.Mode().IsRegular() {
-		return "", fmt.Errorf("%s is not a regular file", name)
+		return "", fsErr(nil, "%s is not a regular file", name)
 	}
 	return real, nil
 }
@@ -164,15 +185,15 @@ func Load(dir string) (*File, []byte, error) {
 	name := filepath.Base(path)
 	fh, err := os.Open(real)
 	if err != nil {
-		return nil, nil, fmt.Errorf("cannot read %s: %w", name, err)
+		return nil, nil, fsErr(err, "cannot read %s", name)
 	}
 	defer fh.Close()
 	if fi, err := fh.Stat(); err != nil || !fi.Mode().IsRegular() {
-		return nil, nil, fmt.Errorf("%s is not a regular file", name)
+		return nil, nil, fsErr(nil, "%s is not a regular file", name)
 	}
 	data, err := io.ReadAll(io.LimitReader(fh, MaxSize+1))
 	if err != nil {
-		return nil, nil, fmt.Errorf("cannot read %s: %w", name, err)
+		return nil, nil, fsErr(err, "cannot read %s", name)
 	}
 	f, err := parse(data, name)
 	if err != nil {
