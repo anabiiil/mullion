@@ -16,10 +16,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"pm/internal/pmdir"
+	"pm/internal/sysproc"
 )
 
 // tick is how often Serve re-reads its state file (Stop, Extend) and
@@ -29,6 +29,25 @@ var tick = time.Second
 // startTimeout is how long cloudflared gets to report its public name
 // and connect.
 var startTimeout = 60 * time.Second
+
+// DNS over HTTPS, asked whether the new public name resolves before the
+// share is shown as ready. The system resolver is never asked first: a
+// lookup made before the record exists is cached as missing (macOS keeps
+// that for a while), and the user's browser would hit it.
+const realDoH = "https://1.1.1.1/dns-query"
+
+var (
+	dohURL  = realDoH
+	dohWait = 30 * time.Second // then ready anyway, with a note
+	dohPoll = 500 * time.Millisecond
+)
+
+// dnsNote is State.Note when the name couldn't be confirmed.
+const dnsNote = "The public address could not be confirmed yet; it may take a few seconds to open."
+
+// extraEnvKeys are passed to cloudflared besides envAllow (tests steer
+// their fake through them).
+var extraEnvKeys []string
 
 // quickTunnelHost is the only kind of public name Serve accepts from
 // cloudflared's metrics endpoint.
@@ -60,7 +79,7 @@ func Serve(ctx context.Context, paths pmdir.Paths, o Options) (err error) {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	ctx, cancel := signal.NotifyContext(ctx, stopSignals...)
 	defer cancel()
 
 	if st, err := Load(paths, o.Site); err == nil {
@@ -75,11 +94,12 @@ func Serve(ctx context.Context, paths pmdir.Paths, o Options) (err error) {
 	if err := os.MkdirAll(paths.LogsDir(), 0o755); err != nil {
 		return err
 	}
-	logFile, err := os.OpenFile(LogPath(paths, o.Site), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	f, err := os.OpenFile(LogPath(paths, o.Site), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
 	}
-	defer logFile.Close()
+	defer f.Close()
+	logFile := newCappedLog(f, maxLog)
 	logger := log.New(logFile, "", log.LstdFlags)
 	g.logf = logger.Printf
 	logger.Printf("---- mullion share of %s (%s) until %s ----", o.Site, o.SiteHost, o.Expires.Format(time.RFC3339))
@@ -96,9 +116,11 @@ func Serve(ctx context.Context, paths pmdir.Paths, o Options) (err error) {
 		l.Close()
 		return err
 	}
-	started := false
 	defer func() {
-		if err != nil && !started {
+		if err != nil {
+			// The reason stays for the panel and CLI (before or after
+			// the share was up); Sweep removes the file once this
+			// process is gone.
 			logger.Printf("share failed: %v", err)
 			_ = update(paths, o.Site, pid, func(s *State) {
 				s.Status, s.Error, s.Password = StatusFailed, err.Error(), ""
@@ -151,12 +173,21 @@ func Serve(ctx context.Context, paths pmdir.Paths, o Options) (err error) {
 	if err != nil {
 		return fmt.Errorf("%w (log: %s)", err, LogPath(paths, o.Site))
 	}
-	public := "https://" + host
-	g.SetPublicURL(public)
-	if err := update(paths, o.Site, pid, func(s *State) { s.URL, s.Status = public, StatusReady }); err != nil {
+	// Whoever answered on the metrics port must be our cloudflared: a
+	// local user who took the port first could name their own tunnel.
+	if err := checkMetricsOwner(metrics, tun); err != nil {
 		return err
 	}
-	started = true
+	public := "https://" + host
+	g.SetPublicURL(public)
+	note := ""
+	if !waitDNS(ctx, host) {
+		note = dnsNote
+		logger.Printf("%s did not resolve through %s within %s; showing it anyway", host, dohURL, dohWait)
+	}
+	if err := update(paths, o.Site, pid, func(s *State) { s.URL, s.Status, s.Note = public, StatusReady, note }); err != nil {
+		return err
+	}
 	logger.Printf("share of %s is public at %s", o.Site, public)
 
 	t := time.NewTicker(tick)
@@ -207,20 +238,134 @@ func cloudflaredFiles(paths pmdir.Paths) (conf, home string, err error) {
 	return conf, home, nil
 }
 
-// cloudflaredEnv is env without the TUNNEL_* variables cloudflared reads
-// as flags (a token, a hostname, an origin URL could change what is
-// published), and with HOME/USERPROFILE moved to Mullion's folder.
+// envAllow is all of the gate's environment cloudflared gets: what a
+// program needs to run, resolve names and reach the internet (proxies).
+// Nothing else, so no secret of the user's and no TUNNEL_* variable (a
+// token, hostname or origin that would change what is published) gets
+// through. HOME/USERPROFILE point at Mullion's folder, so ~/.cloudflared
+// is neither read nor written.
+var envAllow = []string{"PATH", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "LC_CTYPE", "TZ",
+	"SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "PROGRAMDATA",
+	"SSL_CERT_FILE", "SSL_CERT_DIR", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "ALL_PROXY"}
+
 func cloudflaredEnv(env []string, home string) []string {
-	out := make([]string, 0, len(env)+2)
+	out := make([]string, 0, len(envAllow)+2)
 	for _, kv := range env {
 		k, _, _ := strings.Cut(kv, "=")
-		uk := strings.ToUpper(k)
-		if strings.HasPrefix(uk, "TUNNEL_") || uk == "HOME" || uk == "USERPROFILE" {
-			continue
+		for _, a := range append(envAllow, extraEnvKeys...) {
+			if strings.EqualFold(k, a) {
+				out = append(out, kv)
+				break
+			}
 		}
-		out = append(out, kv)
 	}
 	return append(out, "HOME="+home, "USERPROFILE="+home)
+}
+
+// waitDNS asks DNS over HTTPS until host has an address, for at most
+// dohWait. It reports whether it saw one.
+func waitDNS(ctx context.Context, host string) bool {
+	client := &http.Client{Timeout: 5 * time.Second}
+	deadline := time.Now().Add(dohWait)
+	for {
+		if resolves(ctx, client, host) {
+			return true
+		}
+		if time.Now().Add(dohPoll).After(deadline) {
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(dohPoll):
+		}
+	}
+}
+
+func resolves(ctx context.Context, c *http.Client, host string) bool {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, dohURL+"?name="+host+"&type=A", nil)
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Accept", "application/dns-json")
+	resp, err := c.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	var v struct {
+		Status int
+		Answer []struct {
+			Type int    `json:"type"`
+			Data string `json:"data"`
+		}
+	}
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&v) != nil {
+		return false
+	}
+	for _, a := range v.Answer {
+		if a.Type == 1 && net.ParseIP(a.Data) != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// checkMetricsOwner waits a moment, then confirms cloudflared still runs
+// and is the process listening on its metrics port.
+func checkMetricsOwner(port int, tun *tunnel) error {
+	select {
+	case <-tun.exited:
+		return errors.New("cloudflared exited right after starting")
+	case <-time.After(300 * time.Millisecond):
+	}
+	if owner := portOwner(port); owner != tun.pid {
+		return fmt.Errorf("another program (pid %d) answers on cloudflared's metrics port %d", owner, port)
+	}
+	return nil
+}
+
+// portOwner is a variable for tests on platforms without a fake.
+var portOwner = func(port int) int {
+	pid, _ := sysproc.PortOwner(port)
+	return pid
+}
+
+// maxLog caps a share's log (gate errors can be provoked from outside).
+const maxLog = 10 << 20
+
+// cappedLog writes to f until it holds max bytes, then drops the rest
+// with one note.
+type cappedLog struct {
+	mu      sync.Mutex
+	f       *os.File
+	written int64
+	max     int64
+	full    bool
+}
+
+func newCappedLog(f *os.File, max int64) *cappedLog {
+	l := &cappedLog{f: f, max: max}
+	if fi, err := f.Stat(); err == nil {
+		l.written = fi.Size()
+	}
+	return l
+}
+
+func (l *cappedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.full {
+		return len(p), nil
+	}
+	if l.written+int64(len(p)) > l.max {
+		l.full = true
+		l.f.WriteString("---- log full; further lines dropped ----\n")
+		return len(p), nil
+	}
+	n, err := l.f.Write(p)
+	l.written += int64(n)
+	return len(p), err
 }
 
 // freePort asks the OS for a free loopback port for cloudflared's

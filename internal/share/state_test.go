@@ -146,10 +146,10 @@ func TestSweepAndStopCheckNamesBeforeKilling(t *testing.T) {
 	procs := map[int]string{
 		100: "/opt/homebrew/bin/mullion", 101: cf, // live share
 		200: "/usr/bin/vim", 201: "/usr/bin/ssh", // pids recycled by other programs
-		301: cf,                                         // orphan tunnel, gate 300 gone
+		301: cf,                                   // orphan tunnel, gate 300 gone
 		400: "/opt/homebrew/bin/mullion", 401: cf, // overdue share
 		402: "/opt/homebrew/bin/cloudflared", // the user's own cloudflared
-		500: "/opt/homebrew/bin/mullion", // the tray, on a pid a dead gate once had
+		500: "/opt/homebrew/bin/mullion",     // the tray, on a pid a dead gate once had
 	}
 	defer fakeProcs(t, procs)()
 	future, past := time.Now().Add(time.Hour), time.Now().Add(-10*time.Minute)

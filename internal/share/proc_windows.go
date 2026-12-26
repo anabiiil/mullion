@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/csv"
 	"fmt"
+	"os"
 	"strconv"
 	"syscall"
 	"unsafe"
@@ -59,3 +60,7 @@ func killGate(pid int) {
 func killTunnel(pid int) {
 	_ = proc.Quiet("taskkill", "/F", "/T", "/PID", strconv.Itoa(pid)).Run()
 }
+
+// stopSignals end a gate cleanly (Ctrl+C in a console; Windows has no
+// SIGTERM to send it).
+var stopSignals = []os.Signal{os.Interrupt}

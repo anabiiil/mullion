@@ -17,10 +17,11 @@ import (
 // cloudflared. macOS has no parent-death signal; this is the cheap,
 // race-free equivalent. ($$ in the watcher is the shell's pid, which
 // exec turns into cloudflared's; while the watcher lives the group, and
-// so the pid, can't be reused.)
+// so the pid, can't be reused.) The watcher's output goes nowhere, so
+// only cloudflared holds the log pipe and its exit is seen at once.
 const watchdog = `exec 3<&0 </dev/null
 p=$$
-{ read _ <&3; kill -KILL "$p"; } 2>/dev/null &
+{ read _ <&3; kill -KILL "$p"; } >/dev/null 2>&1 &
 exec "$@" 3<&-`
 
 func startTunnel(exe string, args, env []string, out io.Writer) (*tunnel, error) {

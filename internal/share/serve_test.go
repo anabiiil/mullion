@@ -8,12 +8,14 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -30,12 +32,23 @@ func TestMain(m *testing.M) {
 		fakeCloudflared()
 		return
 	}
+	// No test may reach the real DNS-over-HTTPS resolver: a fake that
+	// knows every name.
+	doh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"Status":0,"Answer":[{"name":%q,"type":1,"data":"104.16.0.1"}]}`, r.URL.Query().Get("name"))
+	}))
+	dohURL = doh.URL
+	// The fake cloudflared is steered through these.
+	extraEnvKeys = []string{"FAKE_CF_RECORD", "FAKE_CF_MODE"}
 	if spec := os.Getenv("SHARE_TEST_SERVE"); spec != "" {
 		var s struct {
 			Home string
 			Opts Options
 		}
 		json.Unmarshal([]byte(spec), &s)
+		if os.Getenv("SHARE_TEST_REAL_DOH") != "" {
+			dohURL = realDoH
+		}
 		err := Serve(context.Background(), pmdir.Paths{Home: s.Home}, s.Opts)
 		fmt.Fprintln(os.Stderr, "serve:", err)
 		os.Exit(0)
@@ -46,6 +59,18 @@ func TestMain(m *testing.M) {
 // fakeCloudflared answers the metrics endpoints the way cloudflared
 // 2026.12.2 does and records how it was started.
 func fakeCloudflared() {
+	if addr := os.Getenv("FAKE_METRICS_ONLY"); addr != "" {
+		l, err := net.Listen("tcp", addr)
+		if err != nil {
+			os.Exit(5)
+		}
+		http.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/quicktunnel" {
+				io.WriteString(w, `{"hostname":"impostor.trycloudflare.com"}`)
+			}
+		}))
+		return
+	}
 	var metrics, origin string
 	for i, a := range os.Args {
 		if i+1 < len(os.Args) {
@@ -70,6 +95,15 @@ func fakeCloudflared() {
 		host = "evil.example.com"
 	}
 	_ = origin
+	if os.Getenv("FAKE_CF_MODE") == "impostor" {
+		// Another process answers on the metrics port, as a local user
+		// who grabbed it first would.
+		self, _ := os.Executable()
+		c := exec.Command(self)
+		c.Env = append(os.Environ(), "FAKE_METRICS_ONLY="+metrics)
+		c.Start()
+		select {}
+	}
 	l, err := net.Listen("tcp", metrics)
 	if err != nil {
 		os.Exit(4)
@@ -321,7 +355,7 @@ func TestServeEndsOnExpiry(t *testing.T) {
 }
 
 func TestServeStartupFailures(t *testing.T) {
-	for _, mode := range []string{"exit", "badhost"} {
+	for _, mode := range []string{"exit", "badhost", "impostor"} {
 		t.Run(mode, func(t *testing.T) {
 			shortTick(t)
 			paths := testPaths(t)
@@ -413,4 +447,119 @@ func TestSweepKillsOrphanTunnel(t *testing.T) {
 		t.Fatalf("Sweep: %v", swept)
 	}
 	waitGoneT(t, orphan.Process.Pid, "orphan cloudflared")
+}
+
+func TestServeWaitsForPublicDNS(t *testing.T) {
+	shortTick(t)
+	paths := testPaths(t)
+	installFake(t, paths)
+	var asked int32
+	doh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Accept") != "application/dns-json" || r.URL.Query().Get("name") != "fake-tunnel.trycloudflare.com" || r.URL.Query().Get("type") != "A" {
+			t.Errorf("DoH query %v %v", r.URL, r.Header)
+		}
+		if atomic.AddInt32(&asked, 1) < 4 {
+			io.WriteString(w, `{"Status":3}`) // NXDOMAIN, not yet
+			return
+		}
+		io.WriteString(w, `{"Status":0,"Answer":[{"type":1,"data":"104.16.0.1"}]}`)
+	}))
+	defer doh.Close()
+	defer func(u string, d time.Duration) { dohURL, dohPoll = u, d }(dohURL, dohPoll)
+	dohURL, dohPoll = doh.URL, 20*time.Millisecond
+	u := newUpstream(t, nil)
+	stopAfter(t, paths, serveOpts(u, time.Hour))
+	st := waitState(t, paths, "shop", func(s State) bool { return s.Status == StatusReady })
+	if n := atomic.LoadInt32(&asked); n < 4 {
+		t.Fatalf("ready after %d DNS answers; the name didn't resolve yet", n)
+	}
+	if st.Note != "" {
+		t.Fatalf("note %q", st.Note)
+	}
+}
+
+func TestServeReadyWithNoteWhenDoHIsBlocked(t *testing.T) {
+	shortTick(t)
+	paths := testPaths(t)
+	installFake(t, paths)
+	defer func(u string, w, p time.Duration) { dohURL, dohWait, dohPoll = u, w, p }(dohURL, dohWait, dohPoll)
+	dohURL, dohWait, dohPoll = "http://127.0.0.1:1/dns-query", 300*time.Millisecond, 20*time.Millisecond
+	u := newUpstream(t, nil)
+	stopAfter(t, paths, serveOpts(u, time.Hour))
+	st := waitState(t, paths, "shop", func(s State) bool { return s.Status == StatusReady })
+	if st.Note == "" {
+		t.Fatal("ready without DNS confirmation but no note")
+	}
+}
+
+func TestCloudflaredGetsAMinimalEnvironment(t *testing.T) {
+	shortTick(t)
+	paths := testPaths(t)
+	installFake(t, paths)
+	rec := filepath.Join(t.TempDir(), "rec.json")
+	t.Setenv("FAKE_CF_RECORD", rec)
+	t.Setenv("SOME_APP_SECRET", "hunter2-hunter2")
+	t.Setenv("PASSWORD_ECHO", testPW)
+	u := newUpstream(t, nil)
+	stopAfter(t, paths, serveOpts(u, time.Hour))
+	waitState(t, paths, "shop", func(s State) bool { return s.Status == StatusReady })
+	for _, kv := range readRecord(t, rec).Env {
+		if strings.Contains(kv, testPW) || strings.Contains(kv, "hunter2") {
+			t.Errorf("cloudflared's environment has %q", kv)
+		}
+	}
+}
+
+// A tunnel that dies after the share was up leaves the reason behind.
+func TestServeRecordsWhyALiveShareEnded(t *testing.T) {
+	shortTick(t)
+	paths := testPaths(t)
+	installFake(t, paths)
+	u := newUpstream(t, nil)
+	done := make(chan error, 1)
+	go func() { done <- Serve(context.Background(), paths, serveOpts(u, time.Hour)) }()
+	st := waitState(t, paths, "shop", func(s State) bool { return s.Status == StatusReady })
+	syscall.Kill(st.TunnelPID, syscall.SIGKILL)
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("Serve returned no error when the tunnel died")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Serve didn't notice the tunnel dying")
+	}
+	got, err := Load(paths, "shop")
+	if err != nil || got.Status != StatusFailed || got.Error == "" || got.Password != "" {
+		t.Fatalf("state after the tunnel died: %+v %v", got, err)
+	}
+	os.Remove(statePath(paths, "shop"))
+}
+
+func TestLogIsCapped(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.log")
+	f, _ := os.Create(path)
+	w := newCappedLog(f, 100)
+	for i := 0; i < 50; i++ {
+		fmt.Fprintf(w, "line %d of some length\n", i)
+	}
+	f.Close()
+	if fi, _ := os.Stat(path); fi.Size() > 200 {
+		t.Fatalf("log grew to %d bytes", fi.Size())
+	}
+}
+
+// stopAfter runs Serve and, when the test ends, stops the share and
+// waits for Serve to return (before the next test changes tick).
+func stopAfter(t *testing.T, paths pmdir.Paths, o Options) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- Serve(context.Background(), paths, o) }()
+	t.Cleanup(func() {
+		Stop(paths, o.Site)
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("Serve kept running after Stop")
+		}
+	})
 }

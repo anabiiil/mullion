@@ -3,6 +3,7 @@
 package share
 
 import (
+	"os"
 	"strconv"
 	"strings"
 	"syscall"
@@ -48,3 +49,7 @@ func killTunnel(pid int) {
 	}
 	_ = syscall.Kill(pid, syscall.SIGKILL)
 }
+
+// stopSignals end a gate cleanly; SIGHUP too, for a gate started from a
+// terminal that is closed.
+var stopSignals = []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP}

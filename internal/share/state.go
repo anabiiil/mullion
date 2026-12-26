@@ -33,7 +33,8 @@ type State struct {
 	TunnelPID int       `json:"tunnelPid,omitempty"` // its cloudflared
 	GatePort  int       `json:"gatePort,omitempty"`
 	Status    string    `json:"status"`          // StatusStarting, StatusReady
-	Error     string    `json:"error,omitempty"` // why starting failed
+	Error     string    `json:"error,omitempty"` // why the share failed or ended early
+	Note      string    `json:"note,omitempty"`  // shown with the link (DNS not confirmed)
 }
 
 const (
@@ -238,7 +239,6 @@ func isGateName(name string) bool {
 	b := baseName(name)
 	return b != "" && (strings.Contains(b, "mullion") || b == ownExe)
 }
-
 
 // Stop ends a share: it removes the state file (the gate notices within
 // a second, closes its tunnel and exits), waits for the gate, and kills
