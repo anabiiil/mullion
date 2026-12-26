@@ -4,6 +4,7 @@ package share
 
 import (
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"syscall"
@@ -11,6 +12,37 @@ import (
 
 	"pm/internal/proc"
 )
+
+// lsofPath finds lsof, also when Mullion runs with a short PATH (the
+// agent, Mullion.app): macOS ships it in /usr/sbin.
+func lsofPath() string {
+	if p, err := exec.LookPath("lsof"); err == nil {
+		return p
+	}
+	for _, p := range []string{"/usr/sbin/lsof", "/usr/bin/lsof", "/sbin/lsof"} {
+		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() {
+			return p
+		}
+	}
+	return "lsof"
+}
+
+// portOwnerPID is the pid listening on a loopback TCP port, or 0. lsof
+// as this user sees only this user's sockets, so another user's
+// listener reads as 0, which callers treat as "not ours".
+func portOwnerPID(port int) int {
+	out, err := exec.Command(lsofPath(), "-nP", "-iTCP:"+strconv.Itoa(port), "-sTCP:LISTEN", "-Fp").Output()
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if pid, ok := strings.CutPrefix(line, "p"); ok {
+			n, _ := strconv.Atoi(strings.TrimSpace(pid))
+			return n
+		}
+	}
+	return 0
+}
 
 func processAlive(pid int) bool { return pid > 0 && syscall.Kill(pid, 0) == nil }
 

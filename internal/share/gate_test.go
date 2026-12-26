@@ -500,7 +500,7 @@ func TestProxySetsUpstreamItselfAndCleansHeaders(t *testing.T) {
 	want := map[string]string{
 		"X-Forwarded-For": "198.51.100.7", "X-Forwarded-Host": "shop.test", "X-Forwarded-Proto": "http",
 		"X-Forwarded-Prefix": "", "Forwarded": "", "X-Real-Ip": "", "X-Original-Url": "", "X-Rewrite-Url": "",
-		"Cf-Connecting-Ip": "", "Cf-Visitor": "", "X-Secret": "", "Authorization": "Bearer app-token",
+		"Cf-Connecting-Ip": "198.51.100.7", "Cf-Visitor": "", "X-Secret": "", "Authorization": "Bearer app-token",
 		"Accept-Encoding": "", "Origin": "http://shop.test", "Referer": "http://shop.test/cart",
 	}
 	for k, v := range want {

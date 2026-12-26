@@ -1,6 +1,7 @@
 package share
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"io"
@@ -320,6 +321,18 @@ func streamBody(res *http.Response, rw rewriter, gz bool) error {
 	}
 	weakenETag(h)
 	return nil
+}
+
+// peekGzip reports whether res's body starts with a gzip header, keeping
+// the peeked bytes in the body either way.
+func peekGzip(res *http.Response) bool {
+	br := bufio.NewReader(res.Body)
+	magic, _ := br.Peek(2)
+	res.Body = struct {
+		io.Reader
+		io.Closer
+	}{br, res.Body}
+	return len(magic) == 2 && magic[0] == 0x1f && magic[1] == 0x8b
 }
 
 type closerFunc func() error

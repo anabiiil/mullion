@@ -387,6 +387,14 @@ type trackedConn struct {
 	once sync.Once
 }
 
+// CloseWrite keeps a half-close working through the wrapper.
+func (c *trackedConn) CloseWrite() error {
+	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return c.Conn.Close()
+}
+
 func (c *trackedConn) Close() error {
 	c.once.Do(func() {
 		c.g.mu.Lock()
@@ -441,6 +449,13 @@ func (g *Gate) rewriteRequest(pr *httputil.ProxyRequest) {
 				out.Header.Set(k, toSiteOrigin(v, pub, g.siteOrigin))
 			}
 		}
+	}
+	// How an app learns the visitor: Caddy replaces X-Forwarded-For
+	// from an untrusted peer, but passes this one on. Any local program
+	// can send it too, so it is a hint for logs and rate limits, not
+	// proof of identity.
+	if ip, ok := tunnelClientIP(pr.In); ok {
+		out.Header.Set("Cf-Connecting-Ip", ip)
 	}
 	out.Header.Set("X-Forwarded-For", g.clientIP(pr.In))
 	out.Header.Set("X-Forwarded-Host", g.opts.SiteHost)
@@ -535,9 +550,16 @@ func (g *Gate) modifyResponse(res *http.Response) error {
 		res.StatusCode == http.StatusNoContent || !rewritableType(h.Get("Content-Type")) {
 		return nil
 	}
+	// A download (a CSV export) is the site's data, passed as it is.
+	if cd := strings.ToLower(strings.TrimSpace(h.Get("Content-Disposition"))); strings.HasPrefix(cd, "attachment") {
+		return nil
+	}
 	enc := strings.ToLower(strings.TrimSpace(h.Get("Content-Encoding")))
 	if enc != "" && enc != "identity" && enc != "gzip" {
 		return nil
+	}
+	if enc == "gzip" && !peekGzip(res) {
+		return nil // empty, or not gzip at all: pass it on unchanged
 	}
 	if res.Request != nil && res.Request.Method == http.MethodHead {
 		// The rewritten length isn't known without the body.

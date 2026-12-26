@@ -18,6 +18,10 @@ const (
 	drupalRisk = "Drupal can route by the ?q= query variable whatever the path is, so an open path may let " +
 		"anyone reach other pages without the share's password (Drupal's own login still applies). " +
 		"Share without open paths, or accept that the site's public pages are open."
+	yiiRisk = "Yii chooses the page from the ?r= query variable (controller/action) whatever the path is, " +
+		"unless pretty URLs are on, so an open path may let anyone reach other pages without the share's " +
+		"password (the app's own login still applies). Share without open paths, or accept that its public " +
+		"pages are open."
 )
 
 // OpenPathRisk explains why open paths are risky for a framework (as
@@ -29,6 +33,8 @@ func OpenPathRisk(framework string) string {
 		return wordPressRisk
 	case "drupal":
 		return drupalRisk
+	case "yii":
+		return yiiRisk
 	}
 	return ""
 }

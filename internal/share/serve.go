@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"pm/internal/pmdir"
-	"pm/internal/sysproc"
 )
 
 // tick is how often Serve re-reads its state file (Stop, Extend) and
@@ -91,15 +90,11 @@ func Serve(ctx context.Context, paths pmdir.Paths, o Options) (err error) {
 		}
 	}
 
-	if err := os.MkdirAll(paths.LogsDir(), 0o755); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(LogPath(paths, o.Site), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	f, logFile, err := openShareLog(paths, o.Site)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	logFile := newCappedLog(f, maxLog)
 	logger := log.New(logFile, "", log.LstdFlags)
 	g.logf = logger.Printf
 	logger.Printf("---- mullion share of %s (%s) until %s ----", o.Site, o.SiteHost, o.Expires.Format(time.RFC3339))
@@ -181,7 +176,30 @@ func Serve(ctx context.Context, paths pmdir.Paths, o Options) (err error) {
 	public := "https://" + host
 	g.SetPublicURL(public)
 	note := ""
-	if !waitDNS(ctx, host) {
+	resolved, err := waitDNS(ctx, host, func() error {
+		select {
+		case <-tun.exited:
+			return errTunnelExited
+		default:
+		}
+		if cur, err := Load(paths, o.Site); errors.Is(err, os.ErrNotExist) || err == nil && cur.PID != pid {
+			return errStopped
+		}
+		if g.expired() {
+			return errStopped
+		}
+		return nil
+	})
+	switch {
+	case errors.Is(err, errStopped):
+		logger.Print("stopping: the share was stopped or ended while starting")
+		return nil
+	case err != nil:
+		return err
+	case ctx.Err() != nil:
+		logger.Print("stopping: asked to")
+		return nil
+	case !resolved:
 		note = dnsNote
 		logger.Printf("%s did not resolve through %s within %s; showing it anyway", host, dohURL, dohWait)
 	}
@@ -262,24 +280,50 @@ func cloudflaredEnv(env []string, home string) []string {
 	return append(out, "HOME="+home, "USERPROFILE="+home)
 }
 
+var (
+	errStopped      = errors.New("share stopped")
+	errTunnelExited = errors.New("cloudflared exited before the share was ready")
+)
+
 // waitDNS asks DNS over HTTPS until host has an address, for at most
-// dohWait. It reports whether it saw one.
-func waitDNS(ctx context.Context, host string) bool {
-	client := &http.Client{Timeout: 5 * time.Second}
+// dohWait. It reports whether it saw one. abort is checked on every
+// round (a dying tunnel, a Stop, the end of the share) and ends the wait
+// with its error; so does ctx.
+func waitDNS(ctx context.Context, host string, abort func() error) (bool, error) {
+	client := &http.Client{Timeout: 3 * time.Second}
 	deadline := time.Now().Add(dohWait)
 	for {
+		if err := abort(); err != nil {
+			return false, err
+		}
 		if resolves(ctx, client, host) {
-			return true
+			return true, nil
 		}
 		if time.Now().Add(dohPoll).After(deadline) {
-			return false
+			return false, nil
 		}
 		select {
 		case <-ctx.Done():
-			return false
+			return false, nil
 		case <-time.After(dohPoll):
 		}
 	}
+}
+
+// openShareLog starts a share's log afresh, keeping the previous one as
+// <log>.1, so a full log from an earlier share doesn't silence this one.
+func openShareLog(paths pmdir.Paths, site string) (*os.File, *cappedLog, error) {
+	if err := os.MkdirAll(paths.LogsDir(), 0o755); err != nil {
+		return nil, nil, err
+	}
+	p := LogPath(paths, site)
+	_ = os.Remove(p + ".1")
+	_ = os.Rename(p, p+".1")
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return nil, nil, err
+	}
+	return f, newCappedLog(f, maxLog), nil
 }
 
 func resolves(ctx context.Context, c *http.Client, host string) bool {
@@ -326,10 +370,7 @@ func checkMetricsOwner(port int, tun *tunnel) error {
 }
 
 // portOwner is a variable for tests on platforms without a fake.
-var portOwner = func(port int) int {
-	pid, _ := sysproc.PortOwner(port)
-	return pid
-}
+var portOwner = portOwnerPID
 
 // maxLog caps a share's log (gate errors can be provoked from outside).
 const maxLog = 10 << 20

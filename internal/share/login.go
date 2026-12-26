@@ -71,22 +71,47 @@ func (g *Gate) checkPassword(pw string) bool {
 // only, so a loopback peer is cloudflared or another local program,
 // which could reach Caddy directly anyway.
 func (g *Gate) clientIP(r *http.Request) string {
+	if ip, ok := tunnelClientIP(r); ok {
+		return ip
+	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr
 	}
 	peer := net.ParseIP(host)
-	if peer != nil && peer.IsLoopback() {
-		if vs := r.Header.Values("Cf-Connecting-Ip"); len(vs) == 1 {
-			if ip := net.ParseIP(strings.TrimSpace(vs[0])); ip != nil {
-				return ip.String()
-			}
-		}
-	}
 	if peer == nil {
 		return "127.0.0.1"
 	}
 	return peer.String()
+}
+
+// tunnelClientIP is the visitor's address from Cf-Connecting-Ip, when the
+// request came from a loopback peer (the tunnel) and the header is
+// exactly one valid address under its proper name. Repeated, listed,
+// unparseable or oddly spelled (CF_Connecting_IP) values count as none,
+// so a direct local client isn't credited with a made-up address.
+func tunnelClientIP(r *http.Request) (string, bool) {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	if peer := net.ParseIP(host); peer == nil || !peer.IsLoopback() {
+		return "", false
+	}
+	for k := range r.Header {
+		if k != "Cf-Connecting-Ip" && strings.EqualFold(strings.ReplaceAll(k, "_", "-"), "cf-connecting-ip") {
+			return "", false
+		}
+	}
+	vs := r.Header.Values("Cf-Connecting-Ip")
+	if len(vs) != 1 {
+		return "", false
+	}
+	ip := net.ParseIP(strings.TrimSpace(vs[0]))
+	if ip == nil {
+		return "", false
+	}
+	return ip.String(), true
 }
 
 // clientKey is the lock-out bucket: the address, or its /64 for IPv6

@@ -12,7 +12,14 @@ import (
 	"unsafe"
 
 	"pm/internal/proc"
+	"pm/internal/sysproc"
 )
+
+// portOwnerPID is the pid listening on a TCP port, or 0.
+func portOwnerPID(port int) int {
+	pid, _ := sysproc.PortOwner(port)
+	return pid
+}
 
 func processAlive(pid int) bool {
 	out, err := proc.Quiet("tasklist", "/FI", fmt.Sprintf("PID eq %d", pid), "/FO", "CSV", "/NH").Output()
