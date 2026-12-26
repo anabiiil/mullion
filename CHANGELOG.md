@@ -70,6 +70,29 @@ All notable changes to Mullion. Versions follow [semantic versioning](https://se
   `mullion.yml` offers to review it, and the default server isn't
   applied to a site whose file names one.
 
+- **Share a site through a temporary public link.** **Share** on the
+  project page, or `mullion share [site] [--for 1h] [--password …]
+  [--open /path]`, publishes one site through a Cloudflare quick tunnel
+  (no account) behind a password, for 30 minutes to 8 hours in the panel
+  and up to 24 hours from the terminal. The page shows the link, the
+  password behind a reveal, a QR code of the link, a countdown, Copy,
+  Extend and Stop; the site card, its tab and the Overview show active
+  shares. `mullion share list`, `share extend` and `share stop` do the
+  same from the terminal.
+  - Webhook paths can skip the password (`--open`, exact or `/prefix/*`;
+    `/*` is refused); on WordPress, Drupal and Yii sites that needs an
+    explicit confirmation, because they route by query string.
+  - Mullion's own tool sites (phpMyAdmin, Adminer, phpRedisAdmin,
+    mongo-express, pgAdmin) can't be shared. `APP_DEBUG=true` and a
+    running Vite dev server are pointed out before starting.
+  - The share runs in its own background process, so closing the panel
+    or the terminal doesn't end it; its password reaches that process on
+    standard input only. It ends at its time, with Stop, `mullion stop`,
+    unlink, rename, a TLD change or uninstall, and the background agent
+    cleans up any share whose process died within a minute.
+  - The first share downloads `cloudflared` into `~/.mullion/cloudflared`
+    (checked against its SHA-256); `~/.cloudflared` is never touched.
+
 ### Fixed
 
 - **Windows: upgrading from the panel failed with "The process cannot

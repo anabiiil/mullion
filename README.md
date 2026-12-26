@@ -610,6 +610,58 @@ with its line, or offers **Create mullion.yml** with a preview. Linking a
 folder that has a `mullion.yml` offers to review it; it is never applied
 on its own.
 
+### Sharing a site
+
+**Share** on the project page (or `mullion share` in the project folder)
+puts the site on a temporary public link, for a client, a phone or a
+webhook. It uses a Cloudflare quick tunnel, so no account is needed, and
+Mullion keeps the password and the time limit on this machine:
+
+1. Pick how long the link works (30 minutes, 1 hour, 4 or 8 hours; the
+   CLI takes any `--for` up to 24 hours) and keep the generated password
+   (16 characters) or type your own (8 or more).
+2. The project page then shows the link, the password behind a
+   **Reveal** button, a QR code of the link (not the password) for a
+   phone, a countdown, **Copy**, **Extend** and **Stop**. The site card,
+   its tab and the Overview page show that it is shared.
+
+Visitors see a small "Shared from Mullion" login page that doesn't name
+the site, type the password once, and then use the site normally. The
+site's own links (`https://shop.test/...`) are rewritten to the public
+address. The share ends at its time even if the laptop slept, and with
+**Stop**, `mullion share stop`, `mullion stop`, unlinking or renaming the
+site, changing the TLD, or uninstalling Mullion. It does not come back
+after a restart.
+
+- **Webhooks:** list exact paths, or `/prefix/*`, that skip the password
+  (`--open /stripe/webhook`). `/*` is refused. On WordPress, Drupal and
+  Yii sites, which choose the page from the query string, an open path
+  opens every public page, so Mullion asks you to confirm
+  (`--accept-open-path-risk`).
+- **Refused:** Mullion's own tools (phpMyAdmin, Adminer, phpRedisAdmin,
+  mongo-express, pgAdmin): they are logged in to your databases.
+- **Warned first:** `APP_DEBUG=true` in `.env` (error pages would show
+  your code and configuration), and a running Vite dev server on a
+  Laravel site (`public/hot`), whose assets only load on this machine:
+  run `npm run build` and stop the dev server first.
+- **Limits:** Cloudflare's quick tunnels carry 200 requests at a time
+  and no Server-Sent Events. The app sees the visitor's address in the
+  `Cf-Connecting-Ip` header; any local program could send that header
+  too, so use it for logs and rate limits, not as proof. The app's own
+  logins and sessions still apply behind the password.
+- The first share downloads `cloudflared` (about 20 to 55 MB, checked
+  against its published SHA-256) into `~/.mullion/cloudflared`. Your own
+  `~/.cloudflared` is never read or written. The password is kept, in a
+  file only you can read, only while the share runs.
+
+```sh
+mullion share                        # this folder's site, 1 hour, generated password
+mullion share shop --for 4h --open /stripe/webhook
+mullion share list                   # what is shared, until when
+mullion share extend shop --by 1h    # at most 24 hours from now
+mullion share stop shop              # or --all
+```
+
 ## Terminal
 
 The built-in terminal (xterm.js) has tabs and opens in the project folder
@@ -898,6 +950,8 @@ website has the full help text.
 | `mullion unlink` / `links` / `rename [old] <new>` | Remove, list or rename sites |
 | `mullion up [--yes] [--dry-run] [--skip-setup] [--setup] [--name n]` | Set the project up as its `mullion.yml` says: prints the plan with every command in full, asks once, then applies it (see [The project file](#the-project-file-mullionyml)) |
 | `mullion init [--force]` | Write `mullion.yml` from the site linked to this folder |
+| `mullion share [site] [--for 1h] [--password …] [--open /path] [--accept-open-path-risk] [--no-qr]` | Share a site through a temporary, password-protected public link (see [Sharing a site](#sharing-a-site)) |
+| `mullion share list` / `share extend [site] [--by 1h]` / `share stop [site] [--all]` | List shares, give one more time (24 hours from now at most), or end them |
 | `mullion secure` / `unsecure [name]` | HTTPS with a locally-trusted certificate / back to HTTP |
 | `mullion alias <site> add\|remove\|list [sub]` | Extra subdomains (`api.shop.test`), or `*` for all |
 | `mullion dns on\|off\|status` | Wildcard DNS for `*.<tld>` |

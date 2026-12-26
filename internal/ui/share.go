@@ -36,9 +36,11 @@ var shareOps = struct {
 	extend   func(a *app.App, site string, by time.Duration) (app.ShareView, error)
 	warnings func(a *app.App, site string) []string
 }{
-	list:     func(a *app.App) []app.ShareView { return a.Shares() },
-	of:       func(a *app.App, site string) (app.ShareView, bool) { return a.ShareOf(site) },
-	start:    func(ctx context.Context, a *app.App, in app.ShareInput) (app.ShareView, error) { return a.StartShare(ctx, in) },
+	list: func(a *app.App) []app.ShareView { return a.Shares() },
+	of:   func(a *app.App, site string) (app.ShareView, bool) { return a.ShareOf(site) },
+	start: func(ctx context.Context, a *app.App, in app.ShareInput) (app.ShareView, error) {
+		return a.StartShare(ctx, in)
+	},
 	stop:     func(a *app.App, site string) error { return a.StopShare(site) },
 	extend:   func(a *app.App, site string, by time.Duration) (app.ShareView, error) { return a.ExtendShare(site, by) },
 	warnings: func(a *app.App, site string) []string { return a.ShareWarnings(site) },
