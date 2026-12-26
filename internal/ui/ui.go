@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -108,6 +109,63 @@ var (
 		return a.EnableOctane(ctx, name, workers, watch, progress)
 	}
 )
+
+// serverStateOf is the part of a site's server settings an Octane install
+// must not override: whether it is on FrankenPHP, and in worker mode.
+type serverState struct{ franken, worker bool }
+
+func serverStateOf(s *config.Site) serverState {
+	if s == nil {
+		return serverState{}
+	}
+	return serverState{franken: s.OnFranken(), worker: s.Franken != nil && s.Franken.Worker}
+}
+
+// octaneInstallResult is what an Install Octane job reports: whether it
+// also turned worker mode on, or why not.
+type octaneInstallResult struct {
+	Enabled bool   `json:"enabled"`
+	Note    string `json:"note,omitempty"`
+}
+
+// octaneInstalls remembers each site's running Install Octane job, so a
+// page opened (or reloaded) meanwhile can follow it again.
+var octaneInstalls = &installRegistry{m: map[string]string{}}
+
+type installRegistry struct {
+	mu sync.Mutex
+	m  map[string]string
+}
+
+func (r *installRegistry) remember(site, id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.m[site] = id
+}
+
+// running is the site's install job id while it has not finished ("" when
+// there is none). A finished entry is dropped here, so it can't go stale
+// however fast the job ended.
+func (r *installRegistry) running(site string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	id := r.m[site]
+	if id == "" {
+		return ""
+	}
+	if st, ok := jobs.get(id); !ok || st.Done {
+		delete(r.m, site)
+		return ""
+	}
+	return id
+}
+
+// frankenInfoOut is a site's server state for the project page.
+type frankenInfoOut struct {
+	app.FrankenInfo
+	// OctaneJob is the running Install Octane job of the site, if any.
+	OctaneJob string `json:"octaneJob,omitempty"`
+}
 
 // startApplyJob runs applySite(a) as a background job whose status line
 // follows Apply's progress, and returns its id. The job owns a from
@@ -1840,9 +1898,11 @@ func registerFranken(api apiRegistrar) {
 		}
 		return map[string]string{"job": id}, nil
 	})
-	// Laravel Octane: the worker count and auto reload (applied at once),
-	// a reload of the running workers, and Install, a job that streams
-	// Composer and then turns worker mode on.
+	// Laravel Octane. Saving the settings restarts the site's server and
+	// Reload waits on the same locks (a FrankenPHP download holds them),
+	// so both are jobs; what is known to be refused is refused before the
+	// job starts. Install is a job that streams Composer and then turns
+	// worker mode on.
 	api("/api/sites/octane/set", func(a *app.App, r *http.Request) (any, error) {
 		var in struct {
 			Name    string
@@ -1852,26 +1912,60 @@ func registerFranken(api apiRegistrar) {
 		if err := decodeJSON(r, &in); err != nil {
 			return nil, err
 		}
-		if a.State.FindSite(in.Name) == nil {
+		site := a.State.FindSite(in.Name)
+		if site == nil {
 			return nil, fmt.Errorf("no site named %q", in.Name)
 		}
-		if err := octaneSet(a, in.Name, in.Workers, in.Watch); err != nil {
+		if err := app.ValidateOctaneWorkers(in.Workers); err != nil {
 			return nil, err
 		}
-		return "ok", nil
+		if !site.OnFranken() {
+			return nil, fmt.Errorf("%s runs on php-fpm — switch it to FrankenPHP first", site.Name)
+		}
+		id, err := jobs.startInstall(func(setStatus func(string)) (any, error) {
+			a2, err := app.New()
+			if err != nil {
+				return nil, err
+			}
+			a2.Progress = setStatus
+			setStatus("Saving the Octane settings…")
+			if err := octaneSet(a2, in.Name, in.Workers, in.Watch); err != nil {
+				return nil, err
+			}
+			return "ok", nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		return map[string]string{"job": id}, nil
 	})
 	api("/api/sites/octane/reload", func(a *app.App, r *http.Request) (any, error) {
 		name, err := siteName(r)
 		if err != nil {
 			return nil, err
 		}
-		if a.State.FindSite(name) == nil {
+		site := a.State.FindSite(name)
+		if site == nil {
 			return nil, fmt.Errorf("no site named %q", name)
 		}
-		if err := octaneReload(a, name); err != nil {
-			return nil, err
+		if !site.OnFranken() {
+			return nil, fmt.Errorf("%s runs on php-fpm — Octane needs FrankenPHP", site.Name)
 		}
-		return "ok", nil
+		if site.Franken == nil || !site.Franken.Worker {
+			return nil, fmt.Errorf("%s is not in worker mode — nothing to reload", site.Name)
+		}
+		id := jobs.start(func(setStatus func(string)) (any, error) {
+			a2, err := app.New()
+			if err != nil {
+				return nil, err
+			}
+			setStatus("Reloading the workers…")
+			if err := octaneReload(a2, name); err != nil {
+				return nil, err
+			}
+			return "ok", nil
+		})
+		return map[string]string{"job": id}, nil
 	})
 	api("/api/sites/octane/install", func(a *app.App, r *http.Request) (any, error) {
 		name, err := siteName(r)
@@ -1892,30 +1986,49 @@ func registerFranken(api apiRegistrar) {
 		if !claimPackageOp(name) {
 			return nil, fmt.Errorf("another package operation is still running for %s — wait for it to finish", name)
 		}
+		// What the user saw when they asked: if the server changed while
+		// Composer ran, that is their choice and it stays.
+		start := serverStateOf(a.State.FindSite(name))
 		id := startCancellable(func(ctx context.Context, setStatus func(string), appendLog func([]byte)) (any, error) {
 			defer releasePackageOp(name)
 			setStatus("Installing laravel/octane…")
 			if err := octaneInstall(ctx, a, name, appendLog); err != nil {
 				return nil, err
 			}
-			// Composer may have run for minutes: turn worker mode on from
-			// the state as it is now, not the one this request read.
+			// Stop after Composer finished: Octane is installed, and
+			// nothing else is to be started.
+			if ctx.Err() != nil {
+				return nil, errors.New("stopped")
+			}
+			// Composer may have run for minutes: decide from the state as
+			// it is now, not the one this request read.
 			a2, err := app.New()
 			if err != nil {
 				return nil, err
 			}
 			a2.Progress = setStatus
+			site := a2.State.FindSite(name)
+			if site == nil {
+				return octaneInstallResult{Note: "Octane is installed, but the site was removed meanwhile."}, nil
+			}
+			if serverStateOf(site) != start {
+				return octaneInstallResult{Note: "Octane is installed. The server was changed meanwhile, so it was left as you set it."}, nil
+			}
 			workers, watch := config.DefaultOctaneWorkers, true
-			if s := a2.State.FindSite(name); s != nil && s.Franken != nil {
-				workers, watch = s.Franken.WorkerCount(), s.Franken.AutoReload()
+			if site.Franken != nil {
+				workers, watch = site.Franken.WorkerCount(), site.Franken.AutoReload()
 			}
 			setStatus("Turning on worker mode…")
 			appendLog([]byte("\n\x1b[2mTurning on worker mode…\x1b[0m\n"))
 			if err := octaneEnable(ctx, a2, name, workers, watch, setStatus); err != nil {
-				return nil, err
+				if ctx.Err() != nil {
+					return nil, errors.New("stopped")
+				}
+				return nil, fmt.Errorf("Octane is installed, but the server didn't start: %w", err)
 			}
-			return "ok", nil // a non-empty result tells the page it worked
+			return octaneInstallResult{Enabled: true}, nil
 		})
+		octaneInstalls.remember(name, id)
 		return map[string]string{"job": id}, nil
 	})
 	api("/api/sites/franken", func(a *app.App, r *http.Request) (any, error) {
@@ -1923,7 +2036,11 @@ func registerFranken(api apiRegistrar) {
 		if err != nil {
 			return nil, err
 		}
-		return a.FrankenInfo(name)
+		info, err := a.FrankenInfo(name)
+		if err != nil {
+			return nil, err
+		}
+		return frankenInfoOut{FrankenInfo: info, OctaneJob: octaneInstalls.running(name)}, nil
 	})
 	api("/api/sites/franken/log", func(a *app.App, r *http.Request) (any, error) {
 		var in struct {

@@ -106,54 +106,113 @@ func waitJob(t *testing.T, post func(string, any, any) (bool, string), id string
 	}
 }
 
-func TestOctaneSetPassesTheSettings(t *testing.T) {
+// onFranken puts the sandbox's site on FrankenPHP (worker mode as given).
+func (b *octaneSandbox) onFranken(t *testing.T, worker bool) {
+	t.Helper()
+	a, err := app.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := a.State.FindSite("shop")
+	s.Server = "frankenphp"
+	s.Franken = &config.Franken{Port: 9100, Worker: worker}
+	if err := a.State.Save(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Saving the settings restarts a server and can wait for a download, so
+// it is a job; what can be refused is refused before it starts.
+func TestOctaneSetIsAJob(t *testing.T) {
 	box, post := newOctaneSandbox(t)
-	if ok, msg := post("/api/sites/octane/set", map[string]any{"name": "shop", "workers": 4, "watch": false}, nil); !ok {
-		t.Fatalf("set: %s", msg)
+	box.onFranken(t, true)
+	var out struct{ Job string }
+	if ok, msg := post("/api/sites/octane/set", map[string]any{"name": "shop", "workers": 4, "watch": false}, &out); !ok || out.Job == "" {
+		t.Fatalf("set: ok=%v %q job=%q", ok, msg, out.Job)
+	}
+	if st := waitJob(t, post, out.Job); st.Error != "" {
+		t.Fatal(st.Error)
 	}
 	if len(box.set) != 1 || box.set[0] != (octaneSetCall{"shop", 4, false}) {
 		t.Fatalf("set calls = %+v", box.set)
 	}
-	if ok, msg := post("/api/sites/octane/set", map[string]any{"name": "ghost", "workers": 2, "watch": true}, nil); ok || !strings.Contains(msg, `no site named "ghost"`) {
-		t.Fatalf("unknown site: ok=%v %q", ok, msg)
-	}
-	if len(box.set) != 1 {
-		t.Error("an unknown site reached the server")
-	}
 }
 
-// The real settings call refuses a bad count and a site that is not on
-// FrankenPHP before anything is applied.
+func TestOctaneSetAnswersBeforeTheServerRestarts(t *testing.T) {
+	box, post := newOctaneSandbox(t)
+	box.onFranken(t, true)
+	release := make(chan struct{})
+	octaneSet = func(*app.App, string, int, bool) error { <-release; return nil }
+	var out struct{ Job string }
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		post("/api/sites/octane/set", map[string]any{"name": "shop", "workers": 3, "watch": true}, &out)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("/api/sites/octane/set waits for the server")
+	}
+	close(release)
+	waitJob(t, post, out.Job)
+}
+
 func TestOctaneSetRefusals(t *testing.T) {
 	box, post := newOctaneSandbox(t)
-	octaneSet = func(a *app.App, name string, workers int, watch bool) error { return a.SetOctane(name, workers, watch) }
 	for _, workers := range []int{0, -1, 65} {
 		ok, msg := post("/api/sites/octane/set", map[string]any{"name": "shop", "workers": workers, "watch": true}, nil)
 		if ok || !strings.Contains(msg, "workers must be between 1 and 64") {
 			t.Errorf("workers %d: ok=%v %q", workers, ok, msg)
 		}
 	}
-	ok, msg := post("/api/sites/octane/set", map[string]any{"name": "shop", "workers": 2, "watch": true}, nil)
-	if ok || !strings.Contains(msg, "php-fpm") {
+	if ok, msg := post("/api/sites/octane/set", map[string]any{"name": "ghost", "workers": 2, "watch": true}, nil); ok || !strings.Contains(msg, `no site named "ghost"`) {
+		t.Errorf("unknown site: ok=%v %q", ok, msg)
+	}
+	if ok, msg := post("/api/sites/octane/set", map[string]any{"name": "shop", "workers": 2, "watch": true}, nil); ok || !strings.Contains(msg, "php-fpm") {
 		t.Errorf("a php-fpm site: ok=%v %q", ok, msg)
 	}
-	_ = box
+	if len(box.set) != 0 {
+		t.Errorf("a refused request reached the server: %+v", box.set)
+	}
 }
 
-func TestOctaneReloadEndpoint(t *testing.T) {
+func TestOctaneReloadIsAJob(t *testing.T) {
 	box, post := newOctaneSandbox(t)
-	if ok, msg := post("/api/sites/octane/reload", map[string]any{"name": "shop"}, nil); !ok {
-		t.Fatalf("reload: %s", msg)
+	box.onFranken(t, true)
+	var out struct{ Job string }
+	if ok, msg := post("/api/sites/octane/reload", map[string]any{"name": "shop"}, &out); !ok || out.Job == "" {
+		t.Fatalf("reload: ok=%v %q job=%q", ok, msg, out.Job)
+	}
+	if st := waitJob(t, post, out.Job); st.Error != "" {
+		t.Fatal(st.Error)
 	}
 	if len(box.reloads) != 1 || box.reloads[0] != "shop" {
 		t.Fatalf("reloads = %v", box.reloads)
 	}
-	if ok, msg := post("/api/sites/octane/reload", map[string]any{"name": "ghost"}, nil); ok || !strings.Contains(msg, `no site named "ghost"`) {
-		t.Fatalf("unknown site: ok=%v %q", ok, msg)
+	// A failure of the reload itself comes back as the job's error.
+	octaneReload = func(*app.App, string) error { return errors.New("the admin endpoint is not answering") }
+	post("/api/sites/octane/reload", map[string]any{"name": "shop"}, &out)
+	if st := waitJob(t, post, out.Job); !strings.Contains(st.Error, "not answering") {
+		t.Errorf("job error = %q", st.Error)
 	}
-	octaneReload = func(a *app.App, name string) error { return a.ReloadOctane(name) }
+}
+
+func TestOctaneReloadRefusals(t *testing.T) {
+	box, post := newOctaneSandbox(t)
+	if ok, msg := post("/api/sites/octane/reload", map[string]any{"name": "ghost"}, nil); ok || !strings.Contains(msg, `no site named "ghost"`) {
+		t.Errorf("unknown site: ok=%v %q", ok, msg)
+	}
 	if ok, msg := post("/api/sites/octane/reload", map[string]any{"name": "shop"}, nil); ok || !strings.Contains(msg, "php-fpm") {
-		t.Fatalf("a php-fpm site: ok=%v %q", ok, msg)
+		t.Errorf("a php-fpm site: ok=%v %q", ok, msg)
+	}
+	box.onFranken(t, false)
+	if ok, msg := post("/api/sites/octane/reload", map[string]any{"name": "shop"}, nil); ok || !strings.Contains(msg, "not in worker mode") {
+		t.Errorf("worker mode off: ok=%v %q", ok, msg)
+	}
+	if len(box.reloads) != 0 {
+		t.Errorf("a refused request reached the server: %v", box.reloads)
 	}
 }
 
@@ -297,5 +356,166 @@ func TestOctaneInstallWithoutComposer(t *testing.T) {
 	st := waitJob(t, post, out.Job)
 	if !strings.Contains(st.Error, "Composer is not installed") {
 		t.Errorf("job error = %q", st.Error)
+	}
+}
+
+// installResult reads what the install job reports about the server.
+func installResult(t *testing.T, st JobStatus) (enabled bool, note string) {
+	t.Helper()
+	m, ok := st.Result.(map[string]any)
+	if !ok {
+		t.Fatalf("job result = %#v, want an object", st.Result)
+	}
+	enabled, _ = m["enabled"].(bool)
+	note, _ = m["note"].(string)
+	return enabled, note
+}
+
+func startInstall(t *testing.T, post func(string, any, any) (bool, string)) string {
+	t.Helper()
+	var out struct{ Job string }
+	if ok, msg := post("/api/sites/octane/install", map[string]any{"name": "shop"}, &out); !ok {
+		t.Fatalf("install: %s", msg)
+	}
+	return out.Job
+}
+
+// Install turns worker mode on, and says so.
+func TestOctaneInstallReportsWorkerMode(t *testing.T) {
+	_, post := newOctaneSandbox(t)
+	st := waitJob(t, post, startInstall(t, post))
+	if st.Error != "" {
+		t.Fatal(st.Error)
+	}
+	if enabled, _ := installResult(t, st); !enabled {
+		t.Errorf("result = %#v, want enabled", st.Result)
+	}
+}
+
+// If the user moves the site to PHP-FPM while Composer runs, their choice
+// stays and the job says Octane is installed.
+func TestOctaneInstallLeavesAServerChangedMeanwhile(t *testing.T) {
+	box, post := newOctaneSandbox(t)
+	box.onFranken(t, false)
+	box.installHook = func(context.Context, *app.App) error {
+		a2, err := app.New()
+		if err != nil {
+			return err
+		}
+		s := a2.State.FindSite("shop")
+		s.Server, s.Franken = "", nil
+		return a2.State.Save()
+	}
+	st := waitJob(t, post, startInstall(t, post))
+	if st.Error != "" {
+		t.Fatal(st.Error)
+	}
+	if len(box.enables) != 0 {
+		t.Errorf("worker mode was turned on over the user's choice: %+v", box.enables)
+	}
+	enabled, note := installResult(t, st)
+	if enabled || !strings.Contains(note, "Octane is installed") {
+		t.Errorf("enabled=%v note=%q", enabled, note)
+	}
+}
+
+// Worker mode that someone turned on meanwhile is also theirs.
+func TestOctaneInstallLeavesWorkerModeChangedMeanwhile(t *testing.T) {
+	box, post := newOctaneSandbox(t)
+	box.onFranken(t, false)
+	box.installHook = func(context.Context, *app.App) error {
+		a2, err := app.New()
+		if err != nil {
+			return err
+		}
+		a2.State.FindSite("shop").Franken.Worker = true
+		return a2.State.Save()
+	}
+	st := waitJob(t, post, startInstall(t, post))
+	if len(box.enables) != 0 {
+		t.Errorf("enabled again: %+v", box.enables)
+	}
+	if enabled, _ := installResult(t, st); enabled {
+		t.Error("claims to have turned worker mode on")
+	}
+}
+
+// A site removed during Composer is not an error of the install.
+func TestOctaneInstallSiteRemovedMeanwhile(t *testing.T) {
+	box, post := newOctaneSandbox(t)
+	box.installHook = func(context.Context, *app.App) error {
+		a2, err := app.New()
+		if err != nil {
+			return err
+		}
+		a2.State.RemoveSite("shop")
+		return a2.State.Save()
+	}
+	st := waitJob(t, post, startInstall(t, post))
+	if len(box.enables) != 0 {
+		t.Errorf("enabled a site that is gone: %+v", box.enables)
+	}
+	if enabled, _ := installResult(t, st); enabled {
+		t.Error("claims worker mode")
+	}
+}
+
+// Composer done, the server step failed: the error says Octane is there.
+func TestOctaneInstallEnableFailure(t *testing.T) {
+	_, post := newOctaneSandbox(t)
+	octaneEnable = func(context.Context, *app.App, string, int, bool, func(string)) error {
+		return errors.New("FrankenPHP 8.4 can't be downloaded")
+	}
+	st := waitJob(t, post, startInstall(t, post))
+	want := "Octane is installed, but the server didn't start: FrankenPHP 8.4 can't be downloaded"
+	if st.Error != want {
+		t.Errorf("error = %q, want %q", st.Error, want)
+	}
+}
+
+// Stop after Composer finished must not turn worker mode on.
+func TestOctaneInstallStoppedAfterComposer(t *testing.T) {
+	box, post := newOctaneSandbox(t)
+	box.installHook = func(context.Context, *app.App) error {
+		projectRuns.Lock()
+		for _, cancel := range projectRuns.m {
+			cancel()
+		}
+		projectRuns.Unlock()
+		return nil // Composer had finished when Stop arrived
+	}
+	st := waitJob(t, post, startInstall(t, post))
+	if len(box.enables) != 0 {
+		t.Errorf("worker mode was turned on after Stop: %+v", box.enables)
+	}
+	if st.Error == "" {
+		t.Errorf("a stopped install reports success: %+v", st)
+	}
+}
+
+// A page that is opened (or reloaded) while an install runs finds the
+// job in the site's franken info, and only while it runs.
+func TestOctaneInstallJobIsInTheFrankenInfo(t *testing.T) {
+	box, post := newOctaneSandbox(t)
+	box.onFranken(t, false)
+	started, release := make(chan struct{}), make(chan struct{})
+	box.installHook = func(context.Context, *app.App) error {
+		close(started)
+		<-release
+		return nil
+	}
+	job := startInstall(t, post)
+	<-started
+	var info struct {
+		OctaneJob string `json:"octaneJob"`
+	}
+	if ok, msg := post("/api/sites/franken", map[string]any{"name": "shop"}, &info); !ok || info.OctaneJob != job {
+		t.Fatalf("running: ok=%v %q octaneJob=%q, want %q", ok, msg, info.OctaneJob, job)
+	}
+	close(release)
+	waitJob(t, post, job)
+	info.OctaneJob = ""
+	if ok, msg := post("/api/sites/franken", map[string]any{"name": "shop"}, &info); !ok || info.OctaneJob != "" {
+		t.Fatalf("finished: ok=%v %q octaneJob=%q, want none", ok, msg, info.OctaneJob)
 	}
 }
