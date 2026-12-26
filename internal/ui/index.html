@@ -309,10 +309,9 @@
                      display: inline-flex; align-items: center; gap: 8px; }
   .db-tabs button:hover { color: var(--text); border: none; background: var(--inset); }
   .db-tabs button.active { background: var(--seg-active); color: var(--seg-active-text); }
-  /* the engine tabs carry a logo each, so they get tighter and may scroll */
-  #db-tabs { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
-  #db-tabs::-webkit-scrollbar { display: none; }
-  #db-tabs button { padding: 7.5px 15px; white-space: nowrap; flex: none; }
+  /* the engine tabs carry a logo each, so they are tighter and wrap in a narrow window */
+  #db-tabs { max-width: 100%; flex-wrap: wrap; border-radius: 24px; }
+  #db-tabs button { padding: 7.5px 15px; white-space: nowrap; }
   .eng-dot { width: 8px; height: 8px; border-radius: 50%; flex: none;
              background: transparent; border: 1.5px solid var(--faint); box-sizing: border-box; }
   .eng-dot.on { background: var(--ok); border-color: var(--ok);
@@ -498,10 +497,11 @@
   img.logo { display: block; object-fit: contain; -webkit-user-drag: none; user-select: none; }
   .logo-tile { border-radius: 10px; flex: none; display: inline-flex; align-items: center; justify-content: center;
                background: var(--logo-tile); box-shadow: inset 0 0 0 1px var(--logo-ring); }
-  .logo-tile img.logo { width: 62%; height: 62%; }
-  .eng-logo { width: 21px; height: 21px; border-radius: 6px; flex: none; display: inline-flex;
+  .logo-tile img.logo { width: 66%; height: 66%; }
+  .logo-tile svg, .stat .k .logo-tile svg { width: 56%; height: 56%; padding: 0; background: none; color: var(--muted); }
+  .eng-logo { width: 23px; height: 23px; border-radius: 6px; flex: none; display: inline-flex;
               align-items: center; justify-content: center; background: var(--logo-tile); }
-  .eng-logo img.logo { width: 15px; height: 15px; }
+  .eng-logo img.logo { width: 19px; height: 19px; }
 
   /* framework marks: a logo on a tile (or, for kinds with no logo, a
      brand-tinted glyph) */
@@ -511,10 +511,10 @@
              font: 800 14px/1 Inter, -apple-system, "Segoe UI", system-ui, sans-serif; letter-spacing: -.5px; }
   .fw-mark.glyph { background: color-mix(in srgb, var(--fw) 13%, transparent); box-shadow: none; }
   .fw-mark svg { width: 22px; height: 22px; }
-  .fw-mark img.logo { width: 26px; height: 26px; }
+  .fw-mark img.logo { width: 28px; height: 28px; }
   .fw-mark.lg { width: 56px; height: 56px; border-radius: 17px; font-size: 18px; }
   .fw-mark.lg svg { width: 28px; height: 28px; }
-  .fw-mark.lg img.logo { width: 34px; height: 34px; }
+  .fw-mark.lg img.logo { width: 38px; height: 38px; }
 
   /* ── popover menu ────────────────────────────────────────── */
   .menu { position: fixed; z-index: 45; min-width: 220px; background: var(--card);
@@ -578,7 +578,7 @@
   .ptabs .sep { width: 1px; flex: none; align-self: stretch; margin: 5px 3px; background: var(--border); }
   .fw-mark.xs { width: 24px; height: 24px; border-radius: 7px; font-size: 10.5px; letter-spacing: -.3px; }
   .fw-mark.xs svg { width: 14px; height: 14px; }
-  .fw-mark.xs img.logo { width: 16px; height: 16px; }
+  .fw-mark.xs img.logo { width: 19px; height: 19px; }
   .ptab.active .fw-mark.xs.glyph { background: color-mix(in srgb, var(--fw) 26%, transparent); }
 
   /* standalone windows: #termwin (a terminal) and popup project windows */
@@ -676,7 +676,7 @@
   .port-logo { width: 24px; height: 24px; border-radius: 7px; flex: none; display: inline-flex;
                align-items: center; justify-content: center;
                background: var(--logo-tile); box-shadow: inset 0 0 0 1px var(--logo-ring); }
-  .port-logo img.logo { width: 16px; height: 16px; }
+  .port-logo img.logo { width: 19px; height: 19px; }
   .port-note { display: block; font-size: 11.5px; color: var(--muted); margin-top: 2px; }
   .badge.bad { color: var(--bad); background: var(--bad-bg); border-color: transparent; }
   .badge.warnb { color: var(--warn-text); background: var(--warn-bg); border-color: transparent; }
@@ -891,7 +891,7 @@
             <span class="d" id="st-node-d"></span>
           </div>
           <div class="stat" data-go="database">
-            <span class="k"><span class="logo-tile" id="st-db-logo" data-logo="mysql"></span> Database</span>
+            <span class="k"><span class="logo-tile" id="st-db-logo"></span> Database</span>
             <span class="v" id="st-db">—</span>
             <span class="d" id="st-db-d"></span>
           </div>
@@ -1910,6 +1910,12 @@
      the per-project page. Each defines a global (MullionTerminal /
      MullionProject); everything below guards for its absence. -->
 <script src="/logos.js"></script>
+<script>
+// If logos.js did not load, a do-nothing stand-in keeps the panel working
+// with plain tiles instead of stopping at the first mark it draws.
+window.MullionLogos = window.MullionLogos || { has: () => false, img: () => '', engine: k => k, site: () => 'unknown',
+  glyph: () => ({ color: 'var(--faint)', html: '' }), set() {}, fill() {} };
+</script>
 <script src="/terminal.js"></script>
 <script src="/project.js"></script>
 <script src="/profiler.js"></script>
@@ -2232,6 +2238,7 @@ function showPage(route) {
 }
 const pageActive = name => currentPage === name;
 
+const DB_GLYPH = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg>';
 MullionLogos.fill(); // the static [data-logo] spots, before state arrives
 
 /* ── database engine tabs ──────────────────────────────────── */
@@ -2388,13 +2395,21 @@ function render() {
   $('st-php-d').textContent = s.phpInstalled.length + ' version' + (s.phpInstalled.length === 1 ? '' : 's') + ' installed';
   $('st-node').textContent = s.globalNode || '—';
   $('st-node-d').textContent = s.nodeInstalled.length ? s.nodeInstalled.length + ' version' + (s.nodeInstalled.length === 1 ? '' : 's') + ' installed' : 'not installed yet';
-  $('st-db').textContent = s.mysql.installed ? (s.mysql.label || 'MySQL') : '—';
-  MullionLogos.set($('st-db-logo'), MullionLogos.engine('mysql', s.mysql.installed ? s.mysql.label : ''));
+  // The Database card names the first installed engine (a running one
+  // first) and wears its logo; with none installed, a neutral glyph.
+  const dbEngines = [['mysql', s.mysql, s.mysql.label || 'MySQL'], ['postgres', s.postgres, null], ['mongo', s.mongo, null],
+    ['mssql', s.mssql, null], ['redis', s.redis, null]]
+    .filter(e => e[1] && e[1].installed)
+    .map(([kind, e, name]) => ({ kind, running: !!e.running && e.owned !== false, label: name || e.label || kind }));
+  const dbMain = dbEngines.find(e => e.running) || dbEngines[0];
+  $('st-db').textContent = dbMain ? dbMain.label : '—';
+  MullionLogos.set($('st-db-logo'), dbMain ? MullionLogos.engine(dbMain.kind, dbMain.label) : '', DB_GLYPH);
   const dbBits = [];
-  if (s.mysql.installed) dbBits.push('MySQL ' + (s.mysql.running ? 'running' : 'stopped'));
+  if (s.mysql.installed) dbBits.push((MullionLogos.engine('mysql', s.mysql.label) === 'mariadb' ? 'MariaDB ' : 'MySQL ') + (s.mysql.running ? 'running' : 'stopped'));
   if (s.postgres.installed) dbBits.push('Postgres ' + (s.postgres.running ? 'running' : 'stopped'));
   if (s.mongo.installed) dbBits.push('Mongo ' + (s.mongo.running ? 'running' : 'stopped'));
   if (s.mssql && s.mssql.installed) dbBits.push('SQL Server ' + (s.mssql.running ? 'running' : 'stopped'));
+  if (s.redis && s.redis.installed) dbBits.push('Redis ' + (s.redis.running ? 'running' : 'stopped'));
   $('st-db-d').textContent = dbBits.length ? dbBits.join(' · ') : 'not installed yet';
 
   /* php page */
@@ -3461,23 +3476,16 @@ const I = {
 
 /* ── framework marks ───────────────────────────────────────── */
 // A framework's mark is its real logo (logos.js, MullionLogos) on a tile.
-// Kinds with no logo — a plain static folder, an unrecognised project, and
-// Slim, whose logo isn't in the sets Mullion ships — keep a brand-tinted
-// glyph: key → [colour, monogram or small inline SVG in currentColor].
-const FW_GLYPH = {
-  slim: ['#74a045', 'S'],
-  static: ['var(--muted)', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>'],
-  unknown: ['var(--faint)', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>'],
-};
+// Kinds with no logo keep a brand-tinted glyph (MullionLogos.glyph).
 // size: '' (card), 'lg' (project header) or 'xs' (project tab).
 function fwMark(key, size) {
   const cls = 'fw-mark' + (size ? ' ' + size : '');
   const logo = MullionLogos.img(key);
   if (logo) return `<span class="${cls}" aria-hidden="true">${logo}</span>`;
-  const m = FW_GLYPH[key] || FW_GLYPH.unknown;
-  let style = '--fw:' + m[0];
-  if (!m[1].startsWith('<svg') && m[1].length > 2) style += '; font-size:' + (size === 'lg' ? 15 : 12) + 'px';
-  return `<span class="${cls} glyph" style="${style}" aria-hidden="true">${m[1]}</span>`;
+  const g = MullionLogos.glyph(key);
+  let style = '--fw:' + g.color;
+  if (!g.html.startsWith('<svg') && g.html.length > 2) style += '; font-size:' + (size === 'lg' ? 15 : 12) + 'px';
+  return `<span class="${cls} glyph" style="${style}" aria-hidden="true">${g.html}</span>`;
 }
 
 /* ── sites page ────────────────────────────────────────────── */
@@ -4615,7 +4623,9 @@ function renderPorts() {
     if (!rows.length) continue;
     html += `<tr class="grp"><td colspan="5">${label}</td></tr>`;
     for (const [p, i] of rows) {
-      const logo = MullionLogos.img(MullionLogos.engine(p.kind, p.service));
+      // Dev-server rows show the logo of the project's framework.
+      const devSite = p.kind === 'dev' && p.site ? findSite(p.site) : null;
+      const logo = MullionLogos.img(devSite ? MullionLogos.site(devSite) : MullionLogos.engine(p.kind, p.service));
       const held = !p.heldBy ? '—' : p.heldBy === 'mullion' ? 'Mullion' : esc(p.heldBy);
       html += `<tr class="${p.conflict ? 'conflict' : ''}">
         <td><div class="port-svc">${logo ? `<span class="port-logo">${logo}</span>` : ''}<div><span style="font-weight:600">${p.conflict ? I.warn : ''}${esc(p.service)}</span>${p.note ? `<span class="port-note">${esc(p.note)}</span>` : ''}</div></div></td>

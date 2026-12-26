@@ -13,7 +13,8 @@
 .mp-mark { width: 56px; height: 56px; border-radius: 17px; flex: none; display: flex;
            align-items: center; justify-content: center;
            background: var(--logo-tile); box-shadow: inset 0 0 0 1px var(--logo-ring); }
-.mp-mark img.logo { width: 34px; height: 34px; }
+.mp-mark img.logo { width: 38px; height: 38px; }
+.mp-mark svg { width: 28px; height: 28px; }
 /* kinds with no logo: a brand-tinted monogram */
 .mp-mark.glyph { color: var(--mp-fw, var(--accent)); box-shadow: none;
            background: color-mix(in srgb, var(--mp-fw, var(--accent)) 14%, transparent);

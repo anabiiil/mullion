@@ -231,17 +231,15 @@
 
   // The mark is the framework's real logo (logos.js — shared with the
   // panel's site cards). A kind with no logo (static, unknown, Slim)
-  // keeps a brand-tinted glyph.
-  const MARKS = {
-    slim: ['#719E40', 'S'], static: ['#8b93a6', '</>'], unknown: ['#8b93a6', '?'],
-  };
+  // keeps a brand-tinted glyph from the same file.
   function markHTML(site) {
     const L = window.MullionLogos;
-    const key = L ? L.site(site) : (site.detect || {}).icon;
-    const logo = L ? L.img(key) : '';
+    if (!L) return '<div class="mp-mark glyph" aria-hidden="true"></div>';
+    const key = L.site(site);
+    const logo = L.img(key);
     if (logo) return `<div class="mp-mark" aria-hidden="true">${logo}</div>`;
-    const m = MARKS[key] || MARKS.unknown;
-    return `<div class="mp-mark glyph" style="--mp-fw:${m[0]}" aria-hidden="true">${esc(m[1])}</div>`;
+    const g = L.glyph(key);
+    return `<div class="mp-mark glyph" style="--mp-fw:${g.color}" aria-hidden="true">${g.html}</div>`;
   }
 
   /* ════════════════════════════════════════════════════════════════

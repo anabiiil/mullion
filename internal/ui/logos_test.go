@@ -119,16 +119,48 @@ func TestEveryDetectIconHasALogo(t *testing.T) {
 			t.Errorf("detect can return icon %q but there is no logos/%s.svg (or alias); add the logo, or list it in noLogo with the reason", icon, icon)
 		}
 	}
-	// The fallback glyphs the panel draws for the icons without a logo.
+	// The fallback glyphs live in one table, in logos.js, for both pages.
+	js, err := os.ReadFile("logos.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for icon := range noLogo {
+		if !regexp.MustCompile(`\b` + icon + `:\s*\[`).Match(js) {
+			t.Errorf("logos.js has no fallback glyph for %q", icon)
+		}
+	}
 	for _, file := range []string{"index.html", "project.js"} {
 		b, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for icon := range noLogo {
-			if !regexp.MustCompile(`\b` + icon + `:\s*\[`).Match(b) {
-				t.Errorf("%s has no fallback glyph for %q", file, icon)
-			}
+		if regexp.MustCompile(`\b(slim|static|unknown):\s*\[`).Match(b) {
+			t.Errorf("%s defines its own fallback glyphs; use MullionLogos.glyph", file)
+		}
+	}
+}
+
+// index.html must survive logos.js failing to load (a 404, a broken
+// build): it defines a stand-in right after the script tag.
+func TestIndexGuardsAgainstMissingLogosJS(t *testing.T) {
+	html, err := os.ReadFile("index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := strings.Index(string(html), `<script src="/logos.js"></script>`)
+	if i < 0 {
+		t.Fatal("index.html does not load /logos.js")
+	}
+	rest := string(html[i:])
+	stub := strings.Index(rest, "window.MullionLogos = window.MullionLogos ||")
+	first := strings.Index(rest, "const token =")
+	if stub < 0 || (first >= 0 && stub > first) {
+		t.Error("index.html needs a stand-in MullionLogos before its main script")
+	}
+	// The stand-in must offer every function the panel calls.
+	for _, fn := range []string{"has", "img", "engine", "site", "glyph", "set", "fill"} {
+		if !regexp.MustCompile(`\b` + fn + `[:(]`).MatchString(rest[stub : stub+400]) {
+			t.Errorf("stand-in lacks %s", fn)
 		}
 	}
 }
@@ -212,6 +244,13 @@ func checkInertSVG(t *testing.T, name string, data []byte) {
 		if err != nil {
 			bad("not well-formed XML: %v", err)
 			return
+		}
+		if cd, ok := tok.(xml.CharData); ok {
+			// <style> text: no @import, no url() to anything but a local #id.
+			if urlOutside.Match(cd) || strings.Contains(strings.ToLower(string(cd)), "@import") {
+				bad("character data references something external: %.60q", string(cd))
+			}
+			continue
 		}
 		el, ok := tok.(xml.StartElement)
 		if !ok {
