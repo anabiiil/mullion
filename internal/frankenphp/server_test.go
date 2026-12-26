@@ -400,7 +400,93 @@ func TestConfigHashClassicIsStable(t *testing.T) {
 	c := SiteConf{Name: "blog", Root: "/srv/blog/public", Port: 44001, Secure: true}
 	const bin = "/home/u/.mullion/frankenphp/v1.14.0/frankenphp"
 	const want = "fe72d6d6a3d6cf4c7cc3b62b895edca72572f6857460a86c2c06a95da443f4bf"
-	if got := configHash(Caddyfile(c), false, bin); got != want {
+	if got := configHash(Caddyfile(c), false, bin, 0, false); got != want {
 		t.Errorf("classic hash = %s, want %s", got, want)
+	}
+}
+
+// In classic mode the worker count and the watcher mean nothing, so they
+// must not reach the hash; in worker mode each of them does.
+func TestConfigHashWorkerSettings(t *testing.T) {
+	c := SiteConf{Name: "blog", Root: "/srv/blog/public", Port: 44001, Secure: true}
+	const bin = "/home/u/.mullion/frankenphp/v1.14.0/frankenphp"
+	classic := configHash(Caddyfile(c), false, bin, 0, false)
+	if got := configHash(Caddyfile(c), false, bin, 8, true); got != classic {
+		t.Errorf("classic hash depends on workers/watch: %s vs %s", got, classic)
+	}
+	conf := WorkerCaddyfile(c)
+	base := configHash(conf, true, bin, 2, true)
+	if base == configHash(conf, true, bin, 3, true) {
+		t.Error("worker count does not change the worker hash")
+	}
+	if base == configHash(conf, true, bin, 2, false) {
+		t.Error("watch does not change the worker hash")
+	}
+	if base != configHash(conf, true, bin, 2, true) {
+		t.Error("worker hash is not deterministic")
+	}
+}
+
+func TestEnsureWorkerCountAndWatch(t *testing.T) {
+	paths, r := setup(t, fakeFranken)
+	r.Worker = true
+	r.PHPCLI = []string{r.Bin, "php-cli"}
+	r.Workers = 3
+	r.Watch = true
+	if _, err := Ensure(r); err != nil {
+		t.Fatal(err)
+	}
+	if log := readLog(paths, "blog"); !strings.Contains(log, "--no-interaction --workers=3 --watch\n") {
+		t.Errorf("argv lacks --workers=3 --watch:\n%s", log)
+	}
+	first := pidOf(t, paths, "blog")
+
+	// Same settings: left alone.
+	if _, err := Ensure(r); err != nil {
+		t.Fatal(err)
+	}
+	if got := pidOf(t, paths, "blog"); got != first {
+		t.Fatalf("unchanged settings restarted the server: %d -> %d", first, got)
+	}
+
+	// Another count restarts it.
+	r.Workers = 4
+	if _, err := Ensure(r); err != nil {
+		t.Fatal(err)
+	}
+	second := pidOf(t, paths, "blog")
+	if second == first {
+		t.Fatal("changing the worker count did not restart the server")
+	}
+	if log := readLog(paths, "blog"); !strings.Contains(log, "--workers=4 --watch\n") {
+		t.Errorf("restart lacks --workers=4:\n%s", log)
+	}
+
+	// Turning the watcher off restarts it without --watch.
+	r.Watch = false
+	if _, err := Ensure(r); err != nil {
+		t.Fatal(err)
+	}
+	if got := pidOf(t, paths, "blog"); got == second {
+		t.Fatal("turning the watcher off did not restart the server")
+	}
+	log := readLog(paths, "blog")
+	if i := strings.LastIndex(log, "args:"); strings.Contains(log[i:strings.Index(log[i:], "\n")+i], "--watch") {
+		t.Errorf("--watch still passed:\n%s", log)
+	}
+}
+
+func TestEnsureClassicIgnoresWorkerSettings(t *testing.T) {
+	paths, r := setup(t, fakeFranken)
+	if _, err := Ensure(r); err != nil {
+		t.Fatal(err)
+	}
+	first := pidOf(t, paths, "blog")
+	r.Workers, r.Watch = 5, true
+	if _, err := Ensure(r); err != nil {
+		t.Fatal(err)
+	}
+	if got := pidOf(t, paths, "blog"); got != first {
+		t.Fatalf("worker settings restarted a classic server: %d -> %d", first, got)
 	}
 }

@@ -28,6 +28,12 @@ type Run struct {
 	// PHPCLI is the argv prefix that runs artisan in worker mode:
 	// [<bin>, "php-cli"].
 	PHPCLI []string
+	// Workers is how many workers Octane starts (--workers=N); 0 leaves
+	// it to Octane ("auto"). Watch passes --watch: FrankenPHP's own
+	// watcher then reloads the workers when the project's files change.
+	// Both only count in worker mode (and in its restart hash).
+	Workers int
+	Watch   bool
 }
 
 // PidPath is the pid file of a site's FrankenPHP server.
@@ -95,7 +101,7 @@ func ensure(r Run) (int, error) {
 	if r.Worker {
 		conf = WorkerCaddyfile(r.Site)
 	}
-	hash := configHash(conf, r.Worker, r.Bin)
+	hash := configHash(conf, r.Worker, r.Bin, r.Workers, r.Watch)
 	// The port check guards against a recycled pid (after a reboot) that
 	// merely looks alive.
 	if Running(paths, site) && readString(hashFile(paths, site)) == hash && portListening(port) {
@@ -141,6 +147,12 @@ func ensure(r Run) (int, error) {
 			// Octane may offer to install or download things; nobody
 			// can answer that prompt.
 			"--no-interaction")
+		if r.Workers > 0 {
+			argv = append(argv, "--workers="+strconv.Itoa(r.Workers))
+		}
+		if r.Watch {
+			argv = append(argv, "--watch")
+		}
 		// Octane looks for `frankenphp` on PATH before downloading its own.
 		env = withPathPrefix(env, filepath.Dir(r.Bin))
 		keys := make([]string, 0, len(r.Site.Env))
@@ -230,10 +242,15 @@ func ensure(r Run) (int, error) {
 		site, port, readyTimeout, logTail(logPath), logPath)
 }
 
-// configHash identifies what a running server was started with.
-func configHash(conf string, worker bool, bin string) string {
+// configHash identifies what a running server was started with. Worker
+// count and watcher are part of it for worker mode only: a classic
+// server's hash is what it always was, so an upgrade never restarts it.
+func configHash(conf string, worker bool, bin string, workers int, watch bool) string {
 	h := sha256.New()
 	fmt.Fprintf(h, "%s\x00worker=%t\x00%s", conf, worker, bin)
+	if worker {
+		fmt.Fprintf(h, "\x00workers=%d\x00watch=%t", workers, watch)
+	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 
