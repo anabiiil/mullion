@@ -76,7 +76,10 @@ func TestSecondStartFailsAndTheFirstSurvives(t *testing.T) {
 	var wg sync.WaitGroup
 	var firstErr error
 	wg.Add(1)
-	go func() { defer wg.Done(); _, firstErr = a.StartShare(context.Background(), ShareInput{Site: "shop", Duration: time.Hour}) }()
+	go func() {
+		defer wg.Done()
+		_, firstErr = a.StartShare(context.Background(), ShareInput{Site: "shop", Duration: time.Hour})
+	}()
 	waitFor(t, func() bool { return f.spawned.Load() == 1 })
 	_, err := a.StartShare(context.Background(), ShareInput{Site: "shop", Duration: time.Hour})
 	if err == nil || !strings.Contains(err.Error(), "already") {

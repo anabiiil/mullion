@@ -39,15 +39,15 @@ const realDoH = "https://1.1.1.1/dns-query"
 const realDoH2 = "https://dns.google/resolve"
 
 var (
-	dohURL  = realDoH
+	dohURL = realDoH
 	// dohURL2 is asked at the same time ("" = not at all): a resolver
 	// that cached an early miss doesn't hold the share back.
 	dohURL2 = realDoH2
 	// dohDelay is the pause after the tunnel is ready before the first
 	// question, so the record has a chance to exist.
 	dohDelay = time.Second
-	dohWait = 30 * time.Second // then ready anyway, with a note
-	dohPoll = 500 * time.Millisecond
+	dohWait  = 30 * time.Second // then ready anyway, with a note
+	dohPoll  = 500 * time.Millisecond
 )
 
 // dnsNote is State.Note when the name couldn't be confirmed.
