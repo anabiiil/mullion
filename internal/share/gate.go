@@ -52,10 +52,6 @@ type Options struct {
 // MinPasswordLen is the shortest password a share accepts.
 const MinPasswordLen = 8
 
-// maxRewriteDefault caps the bodies the gate buffers to rewrite; larger
-// ones stream through untouched.
-const maxRewriteDefault = 10 << 20
-
 const (
 	// reservedPrefix holds the gate's own pages; it shadows the same
 	// path on the site, which is why the name is unlikely.
@@ -75,7 +71,6 @@ type Gate struct {
 
 	now        func() time.Time
 	failDelay  time.Duration // pause before answering a wrong password
-	maxRewrite int64
 	logf       func(format string, args ...any)
 
 	mu       sync.Mutex
@@ -144,7 +139,6 @@ func NewGate(o Options) (*Gate, error) {
 		siteOrigin: scheme + "://" + o.SiteHost,
 		now:        time.Now,
 		failDelay:  time.Second,
-		maxRewrite: maxRewriteDefault,
 		logf:       log.Printf,
 		expires:    o.Expires.Round(0), // wall clock only: see expired
 		done:       make(chan struct{}),
@@ -509,7 +503,11 @@ func (g *Gate) modifyResponse(res *http.Response) error {
 		if vs := h.Values(k); len(vs) > 0 {
 			h.Del(k)
 			for _, v := range vs {
-				h.Add(k, rw.str(v))
+				v = rw.str(v)
+				if strings.HasPrefix(k, "Content-Security-Policy") {
+					v = rewriteCSP(v, g.opts.SiteHost, pub)
+				}
+				h.Add(k, v)
 			}
 		}
 	}
@@ -532,7 +530,7 @@ func (g *Gate) modifyResponse(res *http.Response) error {
 		weakenETag(h)
 		return nil
 	}
-	return g.rewriteBody(res, rw, enc == "gzip")
+	return streamBody(res, rw, enc == "gzip")
 }
 
 // privateCacheControl makes a response cacheable by the browser only.

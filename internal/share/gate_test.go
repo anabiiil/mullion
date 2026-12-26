@@ -660,7 +660,6 @@ func TestRewriteThroughGate(t *testing.T) {
 	}
 	u := newUpstream(t, func(w http.ResponseWriter, r *http.Request) { routes[r.URL.Path](w, r) })
 	g := newTestGate(t, u, nil)
-	g.maxRewrite = 150
 	c := login(t, g)
 
 	for _, p := range []string{"/split", "/len", "/gzip"} {
@@ -668,8 +667,8 @@ func TestRewriteThroughGate(t *testing.T) {
 		if w.Body.String() != want {
 			t.Errorf("%s body:\n got %s\nwant %s", p, w.Body, want)
 		}
-		if cl := w.Header().Get("Content-Length"); cl != fmt.Sprint(len(want)) {
-			t.Errorf("%s Content-Length %q, want %d", p, cl, len(want))
+		if cl := w.Header().Get("Content-Length"); cl != "" {
+			t.Errorf("%s Content-Length %q on a rewritten (streamed) body", p, cl)
 		}
 		if ce := w.Header().Get("Content-Encoding"); ce != "" {
 			t.Errorf("%s still says Content-Encoding %q", p, ce)
@@ -691,14 +690,14 @@ func TestRewriteThroughGate(t *testing.T) {
 	if et := w.Header().Get("ETag"); et != `W/"v1"` {
 		t.Errorf("HEAD ETag %q", et)
 	}
-	// Untouched: other encodings, binaries, oversized and partial bodies.
+	// Untouched: other encodings, binaries and partial bodies.
 	for _, p := range []string{"/br", "/png", "/range"} {
 		if w := get(g, p, c); w.Body.String() != "https://shop.test/" {
 			t.Errorf("%s was rewritten: %s", p, w.Body)
 		}
 	}
-	if w := get(g, "/big", c); w.Body.String() != "https://shop.test/"+strings.Repeat("x", 200) {
-		t.Errorf("/big was changed (%d bytes)", w.Body.Len())
+	if w := get(g, "/big", c); w.Body.String() != "https://"+testPublic+"/"+strings.Repeat("x", 200) {
+		t.Errorf("/big not rewritten (%d bytes)", w.Body.Len())
 	}
 	// Headers.
 	w = get(g, "/redirect", c)
@@ -948,5 +947,45 @@ func TestLogLinesCannotBeForged(t *testing.T) {
 	}
 	if len(lines) == 0 {
 		t.Fatal("nothing logged")
+	}
+}
+
+// Streamed HTML must reach the visitor while the site is still writing.
+func TestStreamedTextArrivesPromptly(t *testing.T) {
+	release := make(chan struct{})
+	u := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", r.URL.Query().Get("ct"))
+		io.WriteString(w, "<p>first chunk https://shop.test/a</p>\n")
+		w.(http.Flusher).Flush()
+		<-release
+		io.WriteString(w, "<p>second</p>")
+	})
+	defer close(release)
+	g := newTestGate(t, u, nil)
+	c := login(t, g)
+	srv := httptest.NewServer(g)
+	defer srv.Close()
+	for _, ct := range []string{"text/html", "text/plain", "application/json"} {
+		req, _ := http.NewRequest("GET", srv.URL+"/stream?ct="+url.QueryEscape(ct), nil)
+		req.Header.Set("Cookie", c)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := make(chan string, 1)
+		go func() {
+			b := make([]byte, 200)
+			n, _ := io.ReadAtLeast(resp.Body, b, len("<p>first chunk https://"+testPublic+"/a</p>\n"))
+			got <- string(b[:n])
+		}()
+		select {
+		case s := <-got:
+			if s != "<p>first chunk https://"+testPublic+"/a</p>\n" {
+				t.Errorf("%s: first part %q", ct, s)
+			}
+		case <-time.After(2 * time.Second):
+			t.Errorf("%s: the first chunk didn't arrive while the site was still writing", ct)
+		}
+		resp.Body.Close()
 	}
 }
