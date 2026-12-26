@@ -221,8 +221,12 @@ func Stop(paths pmdir.Paths, site string) error {
 }
 
 // end waits up to wait for the share's gate to exit, then kills it and
-// its tunnel if still there.
+// its tunnel if still there. A gate in this very process (Stop called
+// from inside it) is never waited for or killed: it ends itself.
 func end(st State, wait time.Duration) {
+	if st.PID == os.Getpid() {
+		return
+	}
 	for deadline := time.Now().Add(wait); gateAlive(st.PID) && time.Now().Before(deadline); {
 		time.Sleep(50 * time.Millisecond)
 	}

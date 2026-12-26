@@ -143,7 +143,7 @@ func TestSweepAndStopCheckNamesBeforeKilling(t *testing.T) {
 	procs := map[int]string{
 		100: "/opt/homebrew/bin/mullion", 101: "/x/.mullion/cloudflared/cloudflared", // live share
 		200: "/usr/bin/vim", 201: "/usr/bin/ssh", // pids recycled by other programs
-		301: "/x/.mullion/cloudflared/cloudflared", // orphan tunnel, gate 300 gone
+		301: "/x/.mullion/cloudflared/cloudflared",              // orphan tunnel, gate 300 gone
 		400: "/opt/homebrew/bin/mullion", 401: "/x/cloudflared", // overdue share
 	}
 	defer fakeProcs(t, procs)()
