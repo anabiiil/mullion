@@ -914,3 +914,20 @@ func TestUpRefusesMullionsOwnSiteNames(t *testing.T) {
 		}
 	}
 }
+
+// A MySQL version the installer can't take ("8") is refused in the plan,
+// not halfway through the run.
+func TestUpChecksTheMySQLVersionShape(t *testing.T) {
+	b := newUpBox(t)
+	dir := filepath.Join(t.TempDir(), "app")
+	writeFiles(t, dir, map[string]string{"index.php": "", "mullion.yml": "version: 1\ndatabase:\n  engine: mysql\n  version: \"8\"\n"})
+	if _, err := b.a.PlanUp(dir, UpOptions{}); err == nil || !strings.Contains(err.Error(), "8.4") {
+		t.Errorf("err = %v", err)
+	}
+	// Installed already: the version only makes a note.
+	b.dbInstalled["mysql"], b.dbRunning["mysql"] = "8.4.3", true
+	b.dbs["mysql"] = []string{"app"}
+	if _, err := b.a.PlanUp(dir, UpOptions{}); err != nil {
+		t.Errorf("installed: %v", err)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"strings"
 	"unicode"
 
@@ -98,6 +99,10 @@ func runUp(ctx context.Context, out io.Writer) error {
 			return nil
 		}
 	}
+	// Ctrl+C stops the run and the setup command it is in (which runs in
+	// its own process group, so the terminal's signal doesn't reach it).
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
+	defer stop()
 	if err := upRun(ctx, a, plan, out); err != nil {
 		return err
 	}

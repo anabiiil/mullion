@@ -484,7 +484,7 @@ func octaneRequired(dir string) bool {
 	if octaneInstalled(dir) {
 		return true
 	}
-	data, err := os.ReadFile(filepath.Join(dir, "composer.json"))
+	data, err := readProjectText(dir, "composer.json")
 	if err != nil {
 		return false
 	}
@@ -765,6 +765,10 @@ func (a *App) PlanUp(dir string, opt UpOptions) (*UpPlan, error) {
 		installed := e.installed(a)
 		switch {
 		case installed == "":
+			// MySQL's installer takes a branch (8.4) or a full version.
+			if db.Engine == "mysql" && db.Version != "" && !strings.Contains(db.Version, ".") {
+				return nil, fmt.Errorf("database version %q: write MySQL's version as a branch like 8.4 or a full version", db.Version)
+			}
 			d.install, d.create, d.installVersion = true, true, db.Version
 			v := db.Version
 			if v != "" {
@@ -835,8 +839,10 @@ func (a *App) PlanUp(dir string, opt UpOptions) (*UpPlan, error) {
 			note("No .env is created: %s.", printable(err.Error()))
 		}
 	} else {
-		data, err := os.ReadFile(filepath.Join(dir, ".env"))
-		if err == nil {
+		data, err := readProjectText(dir, ".env")
+		if err != nil {
+			note("Your .env is left as it is; it can't be compared: %s.", printable(err.Error()))
+		} else {
 			have := redis.ParseEnv(string(data))
 			var diffs []string
 			for _, kv := range envWant {

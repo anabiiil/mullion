@@ -134,16 +134,29 @@ func resolveInProject(dir, rel string) (string, error) {
 // readEnvExample reads the project's .env.example: a regular file inside
 // the project (a link to one inside is fine), at most 1 MB. The error is
 // os.ErrNotExist (test with os.IsNotExist) when there is none.
-func readEnvExample(dir string) ([]byte, error) {
-	if _, err := os.Lstat(filepath.Join(dir, ".env.example")); err != nil {
+func readEnvExample(dir string) ([]byte, error) { return readProjectText(dir, ".env.example") }
+
+// readProjectText reads one of the project's own files (.env,
+// .env.example, composer.json): it must be a regular file inside the
+// project — a link to another place, a device (/dev/zero) or a pipe is
+// refused — and at most 1 MB. The error is os.ErrNotExist when the file
+// isn't there.
+func readProjectText(dir, name string) ([]byte, error) {
+	if _, err := os.Lstat(filepath.Join(dir, name)); err != nil {
 		return nil, err
 	}
-	real, err := resolveInProject(dir, ".env.example")
+	real, err := resolveInProject(dir, name)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, errors.New(".env.example is a link to nothing")
+			return nil, fmt.Errorf("%s is a link to nothing", name)
 		}
 		return nil, err
+	}
+	// Checked before opening: opening a pipe would wait for a writer.
+	if st, err := os.Stat(real); err != nil {
+		return nil, err
+	} else if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", name)
 	}
 	f, err := os.Open(real)
 	if err != nil {
@@ -155,14 +168,14 @@ func readEnvExample(dir string) ([]byte, error) {
 		return nil, err
 	}
 	if !st.Mode().IsRegular() {
-		return nil, errors.New(".env.example is not a regular file")
+		return nil, fmt.Errorf("%s is not a regular file", name)
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxEnvExample+1))
 	if err != nil {
 		return nil, err
 	}
 	if len(data) > maxEnvExample {
-		return nil, errors.New(".env.example is larger than 1 MB")
+		return nil, fmt.Errorf("%s is larger than 1 MB", name)
 	}
 	return data, nil
 }

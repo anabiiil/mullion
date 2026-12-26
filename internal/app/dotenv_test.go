@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"pm/internal/config"
 	"pm/internal/redis"
 )
 
@@ -157,4 +158,42 @@ func TestNewAppKey(t *testing.T) {
 	if q, _ := envQuote(k1); q != k1 {
 		t.Errorf("a key needs quoting: %s", q)
 	}
+}
+
+// The project's own .env is read the same careful way: a link out of the
+// project (another project's .env, /dev/zero) is not followed.
+func TestProjectEnvReadStaysInProject(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need privileges")
+	}
+	b := newUpBox(t)
+	b.a.State.Config.MySQL = "8.4.3"
+	other := filepath.Join(t.TempDir(), ".env")
+	if err := os.WriteFile(other, []byte("DB_CONNECTION=mysql\nDB_DATABASE=someone_elses\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "app")
+	writeFiles(t, dir, map[string]string{"index.php": "", "mullion.yml": "version: 1\n"})
+	if err := os.Symlink(other, filepath.Join(dir, ".env")); err != nil {
+		t.Fatal(err)
+	}
+	p := b.plan(dir, UpOptions{})
+	if strings.Contains(strings.Join(p.Notes, " "), "someone_elses") {
+		t.Errorf("notes read through the link: %v", p.Notes)
+	}
+	b.a.State.AddSite(config.Site{Name: "app", Path: dir})
+	f, _, err := b.a.ExportProjectFile("app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Database != nil {
+		t.Errorf("export read through the link: %+v", f.Database)
+	}
+	// /dev/zero behind the name would never end: refused at once.
+	dz := filepath.Join(t.TempDir(), "app2")
+	writeFiles(t, dz, map[string]string{"index.php": "", "mullion.yml": "version: 1\n"})
+	if err := os.Symlink("/dev/zero", filepath.Join(dz, ".env")); err != nil {
+		t.Fatal(err)
+	}
+	b.plan(dz, UpOptions{})
 }
