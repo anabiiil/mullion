@@ -2,16 +2,16 @@ package share
 
 import (
 	"bufio"
-	"html"
-	"regexp"
 	"bytes"
 	"compress/gzip"
 	"fmt"
+	"html"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
