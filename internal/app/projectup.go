@@ -126,7 +126,7 @@ type upWork struct {
 
 	addWorkers    []projectfile.Worker
 	updateWorkers []upWorkerChange
-	adoptWorkers  []string // ids of hand-made workers that match the file's
+	adoptWorkers  []upWorkerChange // hand-made workers that match the file's
 	removeWorkers []string // ids
 }
 
@@ -900,17 +900,20 @@ func (a *App) PlanUp(dir string, opt UpOptions) (*UpPlan, error) {
 
 	// ── workers ────────────────────────────────────────────────
 	inFile := map[string]bool{}
+	adopted := map[string]bool{}
 	for _, fw := range f.Workers {
 		inFile[strings.ToLower(fw.Name)] = true
+		// The file's worker is the marked one of the same name; else a
+		// hand-made one with the same command is adopted (same name
+		// first), so a worker `mullion init` wrote is not added twice.
 		var marked, same *config.Worker
 		for i := range cur.Workers {
 			cw := &cur.Workers[i]
-			if !strings.EqualFold(cw.Name, fw.Name) {
-				continue
-			}
-			if cw.FromFile && marked == nil {
+			switch {
+			case cw.FromFile && marked == nil && strings.EqualFold(cw.Name, fw.Name):
 				marked = cw
-			} else if !cw.FromFile && cw.Command == fw.Command && same == nil {
+			case !cw.FromFile && cw.Command == fw.Command && !adopted[cw.ID] &&
+				(same == nil || strings.EqualFold(cw.Name, fw.Name) && !strings.EqualFold(same.Name, fw.Name)):
 				same = cw
 			}
 		}
@@ -923,8 +926,13 @@ func (a *App) PlanUp(dir string, opt UpOptions) (*UpPlan, error) {
 				p.Commands = append(p.Commands, cmd)
 			}
 		case same != nil:
-			w.adoptWorkers = append(w.adoptWorkers, same.ID)
-			step("worker", "Worker "+fw.Name+" exists already", "it follows mullion.yml from now on")
+			adopted[same.ID] = true
+			w.adoptWorkers = append(w.adoptWorkers, upWorkerChange{id: same.ID, w: fw})
+			title := "Worker " + fw.Name + " exists already"
+			if same.Name != fw.Name {
+				title = "Worker " + same.Name + " exists already; it is renamed " + fw.Name
+			}
+			step("worker", title, "it follows mullion.yml from now on")
 			if same.AutoStart != fw.AutoStart {
 				w.updateWorkers = append(w.updateWorkers, upWorkerChange{id: same.ID, w: fw})
 				p.Commands = append(p.Commands, cmd)
@@ -1353,9 +1361,9 @@ func (a *App) upWorkers(p *UpPlan, say func(string)) error {
 		return -1
 	}
 	var restart []config.Worker
-	for _, id := range w.adoptWorkers {
-		if i := idx(id); i >= 0 {
-			s.Workers[i].FromFile = true
+	for _, ad := range w.adoptWorkers {
+		if i := idx(ad.id); i >= 0 {
+			s.Workers[i].FromFile, s.Workers[i].Name = true, ad.w.Name
 		}
 	}
 	for _, ch := range w.updateWorkers {
