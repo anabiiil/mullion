@@ -73,12 +73,13 @@ type Gate struct {
 	failDelay time.Duration // pause before answering a wrong password
 	logf      func(format string, args ...any)
 
-	mu       sync.Mutex
-	public   string // public host, "" until SetPublicURL
-	expires  time.Time
-	done     chan struct{}
-	ended    bool
-	hijacked map[net.Conn]struct{}
+	mu           sync.Mutex
+	public       string // public host, "" until SetPublicURL
+	publicOrigin string // its scheme://host
+	expires      time.Time
+	done         chan struct{}
+	ended        bool
+	hijacked     map[net.Conn]struct{}
 }
 
 var hostRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$`)
@@ -196,15 +197,30 @@ func checkLoopback(hostport string) error {
 // Until it is set the gate rewrites nothing and accepts no login: there
 // is no origin to check a login against. Anything but an https URL with
 // a plain host name is ignored.
+//
+// http://localhost:<port> and http://127.0.0.1:<port> are accepted too,
+// for checking the gate with a real browser on this machine: browsers
+// treat those origins as secure, so the Secure __Host- cookie works.
 func (g *Gate) SetPublicURL(u string) {
 	p, err := url.Parse(u)
-	if err != nil || p.Scheme != "https" || !validHost(p.Host) || p.User != nil {
+	ok := err == nil && p.User == nil && p.Path == "" && p.RawQuery == "" && !p.ForceQuery && p.Fragment == ""
+	switch {
+	case ok && p.Scheme == "https" && validHost(p.Host):
+	case ok && p.Scheme == "http" && (p.Hostname() == "localhost" || p.Hostname() == "127.0.0.1") && p.Port() != "":
+	default:
 		g.logf("share: ignoring public URL %q", u)
 		return
 	}
 	g.mu.Lock()
-	g.public = p.Host
+	g.public, g.publicOrigin = p.Host, p.Scheme+"://"+p.Host
 	g.mu.Unlock()
+}
+
+// publicOriginStr is the public scheme://host, "" until SetPublicURL.
+func (g *Gate) publicOriginStr() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.publicOrigin
 }
 
 func (g *Gate) publicHost() string {
@@ -419,10 +435,10 @@ func (g *Gate) rewriteRequest(pr *httputil.ProxyRequest) {
 		out.Header.Del(k)
 	}
 	stripGateCookie(out.Header)
-	if pub := g.publicHost(); pub != "" {
+	if pub := g.publicOriginStr(); pub != "" {
 		for _, k := range []string{"Origin", "Referer"} {
 			if v := out.Header.Get(k); v != "" {
-				out.Header.Set(k, toSiteOrigin(v, "https://"+pub, g.siteOrigin))
+				out.Header.Set(k, toSiteOrigin(v, pub, g.siteOrigin))
 			}
 		}
 	}

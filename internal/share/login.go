@@ -117,12 +117,12 @@ func (g *Gate) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
-	pub := g.publicHost()
+	pub := g.publicOriginStr()
 	if pub == "" {
 		writePlain(w, http.StatusServiceUnavailable, "The share is starting. Try again in a moment.")
 		return
 	}
-	if !sameOrigin(r, "https://"+pub) {
+	if !sameOrigin(r, pub) {
 		writePlain(w, http.StatusForbidden, "This form can only be sent from its own page.")
 		return
 	}
