@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -117,5 +118,24 @@ func TestUninstallStopsSharesBeforeDeleting(t *testing.T) {
 		if !strings.Contains(string(b), "StopAllShares()") {
 			t.Errorf("%s doesn't end shares when it stops the stack", f)
 		}
+	}
+}
+
+// `mullion share stop` during a start (before any state file exists)
+// cancels it instead of saying nothing is shared.
+func TestShareStopCancelsAStart(t *testing.T) {
+	a := mustApp()
+	os.MkdirAll(a.Paths.SharesDir(), 0o700)
+	mark := filepath.Join(a.Paths.SharesDir(), "shop.starting")
+	os.WriteFile(mark, []byte(`{"pid":`+strconv.Itoa(os.Getpid())+`}`), 0o600)
+	msg, err := stopShareNamed(a, "shop")
+	if err != nil || !strings.Contains(msg, "Cancelled") {
+		t.Fatalf("%q %v", msg, err)
+	}
+	if _, err := os.Stat(mark); !os.IsNotExist(err) {
+		t.Fatal("the start wasn't cancelled")
+	}
+	if msg, _ := stopShareNamed(a, "shop"); !strings.Contains(msg, "not shared") {
+		t.Fatalf("%q", msg)
 	}
 }

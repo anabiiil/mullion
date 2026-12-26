@@ -351,3 +351,23 @@ func waitFor(t *testing.T, cond func() bool) {
 	}
 	t.Fatal("timed out")
 }
+
+// The share's time starts when its link works: a tunnel that takes half
+// a minute to come up doesn't eat into it.
+func TestShareTimeStartsWhenTheLinkWorks(t *testing.T) {
+	a, f := shareSandbox(t)
+	f.act = func(f *fakeShares, pid int) {
+		time.Sleep(1500 * time.Millisecond)
+		writeState(f.t, f.a, share.State{Site: "shop", URL: "https://x-y.trycloudflare.com", PID: pid, GatePort: f.gatePort, Status: share.StatusReady, Expires: f.payload.Expires})
+	}
+	v, err := a.StartShare(context.Background(), ShareInput{Site: "shop", Duration: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if left := time.Until(v.Expires); left < time.Hour-200*time.Millisecond {
+		t.Fatalf("%s left of an hour's share", left)
+	}
+	if st, _ := share.Load(a.Paths, "shop"); !st.Expires.Equal(v.Expires) {
+		t.Fatalf("state ends %s, view %s", st.Expires, v.Expires)
+	}
+}

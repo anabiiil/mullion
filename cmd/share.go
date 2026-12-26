@@ -220,14 +220,11 @@ var shareStopCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if _, ok := a.ShareOf(name); !ok {
-			fmt.Println(name, "is not shared.")
-			return nil
-		}
-		if err := a.StopShare(name); err != nil {
+		msg, err := stopShareNamed(a, name)
+		if err != nil {
 			return err
 		}
-		fmt.Println("Stopped sharing", name)
+		fmt.Println(msg)
 		return nil
 	},
 }
@@ -250,6 +247,23 @@ var shareExtendCmd = &cobra.Command{
 		fmt.Printf("%s is shared until %s (%s)\n", name, v.Expires.Local().Format("15:04"), leftOf(v.Expires))
 		return nil
 	},
+}
+
+// stopShareNamed ends a site's share, or the start of one still on its
+// way (Caddy, the download, the tunnel).
+func stopShareNamed(a *app.App, name string) (string, error) {
+	_, shared := a.ShareOf(name)
+	starting := a.ShareStarting(name)
+	if !shared && !starting {
+		return name + " is not shared.", nil
+	}
+	if err := a.StopShare(name); err != nil {
+		return "", err
+	}
+	if !shared {
+		return "Cancelled the share of " + name + " that was starting", nil
+	}
+	return "Stopped sharing " + name, nil
 }
 
 // readSharePassword asks for the password without echoing it, or reads

@@ -483,7 +483,18 @@ func (a *App) StartShare(ctx context.Context, in ShareInput) (ShareView, error) 
 	if err != nil {
 		return ShareView{}, fmt.Errorf("starting the share: %w", err)
 	}
-	return a.waitShare(ctx, s.Name, child)
+	v, err := a.waitShare(ctx, s.Name, child)
+	if err != nil {
+		return v, err
+	}
+	// The time starts when the link works: the tunnel can take half a
+	// minute to come up.
+	if until := time.Now().Add(in.Duration).Round(0); until.Sub(v.Expires) > time.Second {
+		if err := share.Extend(a.Paths, s.Name, until); err == nil {
+			v.Expires = until
+		}
+	}
+	return v, nil
 }
 
 // checkOurCaddy makes sure the server the gate will talk to is Mullion's

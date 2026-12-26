@@ -184,6 +184,7 @@ func Serve(ctx context.Context, paths pmdir.Paths, o Options) (err error) {
 	}
 	public := "https://" + host
 	g.SetPublicURL(public)
+	logger.Printf("tunnel %s ready %s after the start; asking DNS", host, time.Since(st.Started).Round(100*time.Millisecond))
 	note := ""
 	resolved, err := waitDNS(ctx, host, func() error {
 		select {
@@ -208,6 +209,8 @@ func Serve(ctx context.Context, paths pmdir.Paths, o Options) (err error) {
 	case ctx.Err() != nil:
 		logger.Print("stopping: asked to")
 		return nil
+	case resolved:
+		logger.Printf("DNS answered for %s %s after the start", host, time.Since(st.Started).Round(100*time.Millisecond))
 	case !resolved:
 		note = dnsNote
 		logger.Printf("%s did not resolve through %s or %s within %s; showing it anyway", host, dohURL, dohURL2, dohWait)
