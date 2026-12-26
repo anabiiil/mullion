@@ -50,6 +50,10 @@ const MaxDuration = 24 * time.Hour
 // Sweep kills it (it normally exits within a second).
 const sweepGrace = time.Minute
 
+// failedKeep is how long Sweep keeps a failed share's file after its
+// gate is gone.
+const failedKeep = 10 * time.Minute
+
 var siteRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,99}$`)
 
 func checkSite(site string) error {
@@ -328,6 +332,13 @@ func Sweep(paths pmdir.Paths) []string {
 			if tunnelAlive(paths, st.TunnelPID) {
 				killTunnelFn(st.TunnelPID)
 			}
+			// A failure stays a while (its password is cleared), so the
+			// panel or `mullion share list` can still say why.
+			if st.Status == StatusFailed {
+				if fi, err := os.Stat(statePath(paths, st.Site)); err == nil && now.Sub(fi.ModTime()) < failedKeep {
+					continue
+				}
+			}
 		case now.After(st.Expires.Add(sweepGrace)):
 			end(paths, st, 0)
 		default:
@@ -349,3 +360,19 @@ func Sweep(paths pmdir.Paths) []string {
 	}
 	return swept
 }
+
+// ProcessAlive reports whether a process runs, for callers that follow
+// the process that started a share.
+func ProcessAlive(pid int) bool { return pid > 0 && processAlive(pid) }
+
+// PortOwner is the pid listening on a loopback TCP port, or 0 when
+// unknown (another user's process reads as 0).
+func PortOwner(port int) int { return portOwnerPID(port) }
+
+// ProcessPath is a process's executable as the share package sees it
+// (full path on macOS and Windows), or "".
+func ProcessPath(pid int) string { return nameFn(pid) }
+
+// SamePath compares two executable paths, links resolved (and case-
+// insensitively on Windows).
+func SamePath(a, b string) bool { return samePath(a, b) }

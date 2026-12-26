@@ -273,8 +273,13 @@ func TestStartShareReportsFailureAndCleansUp(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "no network") {
 		t.Fatalf("err = %v", err)
 	}
-	if _, err := share.Load(a.Paths, "shop"); !os.IsNotExist(err) {
-		t.Fatalf("failed state left behind: %v", err)
+	// The failure stays on record for a while (share.Sweep keeps it);
+	// a new start isn't held up by it.
+	f.act = func(f *fakeShares, pid int) {
+		writeState(f.t, f.a, share.State{Site: "shop", URL: "https://x-y.trycloudflare.com", PID: pid, GatePort: f.gatePort, Status: share.StatusReady, Expires: f.payload.Expires})
+	}
+	if _, err := a.StartShare(context.Background(), ShareInput{Site: "shop", Duration: time.Hour}); err != nil {
+		t.Fatalf("start after a failure: %v", err)
 	}
 }
 
@@ -485,17 +490,16 @@ func TestShareTimeStartsAfterTheDownload(t *testing.T) {
 	}
 }
 
-// A share that failed after it was up is reported once by Shares(),
-// though the sweep removes its file: the panel and `share list` can show
+// A share that failed after it was up stays listed with its reason for
+// a while, though its gate is gone: the panel and `share list` can show
 // why it stopped.
-func TestSharesReportAFailureOnceBeforeSweepingIt(t *testing.T) {
+func TestSharesKeepAFailureListed(t *testing.T) {
 	a, _ := shareSandbox(t)
 	writeState(t, a, share.State{Site: "shop", PID: 999_999_0, Status: share.StatusFailed, Error: "cloudflared exited", Expires: time.Now().Add(time.Hour)})
-	list := a.Shares()
-	if len(list) != 1 || list[0].Status != share.StatusFailed || list[0].Error != "cloudflared exited" {
-		t.Fatalf("Shares() = %+v, want the failure once", list)
-	}
-	if list := a.Shares(); len(list) != 0 {
-		t.Fatalf("second Shares() = %+v, want it swept", list)
+	for i := 0; i < 2; i++ {
+		list := a.Shares()
+		if len(list) != 1 || list[0].Status != share.StatusFailed || list[0].Error != "cloudflared exited" {
+			t.Fatalf("Shares() = %+v, want the failure", list)
+		}
 	}
 }

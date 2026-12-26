@@ -21,8 +21,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -51,6 +51,9 @@ type ShareInput struct {
 	// AcceptOpenPathRisk confirms open paths on a site that routes by
 	// query string (see share.OpenPathRisk).
 	AcceptOpenPathRisk bool
+	// AcceptExposedFiles confirms sharing a web root that holds files
+	// usually kept private (see ExposedFilesError).
+	AcceptExposedFiles bool
 }
 
 // ShareView is a share as the CLI and the panel show it. Password is
@@ -123,6 +126,9 @@ var (
 				return err
 			}
 		}
+		if err := checkOurCaddy(a, s.Secure); err != nil {
+			return err
+		}
 		// The agent sweeps shares every minute; Apply starts it only
 		// when a site needs it.
 		return agent.Ensure(a.Paths)
@@ -157,6 +163,9 @@ type sharePayload struct {
 	Password string    `json:"password"`
 	Open     []string  `json:"open,omitempty"`
 	Expires  time.Time `json:"expires"`
+	// Starter is the process waiting for the link; the share ends if it
+	// dies, or the start is stopped, before the link is ready.
+	Starter int `json:"starter,omitempty"`
 }
 
 // shareChild is a started share-serve process.
@@ -249,7 +258,7 @@ func (a *App) ShareWarnings(name string) []string {
 			out = append(out, "A Vite dev server is running for this site (public/hot): its scripts and styles load from this machine only, so visitors get an unstyled page. Run `npm run build` and stop the dev server first.")
 		}
 	}
-	return out
+	return append(out, a.moreWarnings(*s)...)
 }
 
 // envDebugOn reports whether the project's .env turns APP_DEBUG on (its
@@ -284,30 +293,36 @@ func viewOf(st share.State, withPassword bool) ShareView {
 	return v
 }
 
-// Shares lists every share (after sweeping the dead ones), without
-// passwords. A share that failed is listed once more as the sweep
-// removes it, so whoever asks learns why it stopped.
+// Shares lists every share without passwords, sweeping the dead ones now
+// and then. A failed share stays listed for a while (share.Sweep keeps
+// it), so whoever asks learns why it stopped.
 func (a *App) Shares() []ShareView {
-	failed := map[string]share.State{}
-	for _, st := range share.List(a.Paths) {
-		if st.Status == share.StatusFailed {
-			failed[st.Site] = st
-		}
-	}
-	share.Sweep(a.Paths)
+	sweepSometimes(a.Paths)
 	out := []ShareView{}
-	listed := map[string]bool{}
 	for _, st := range share.List(a.Paths) {
 		out = append(out, viewOf(st, false))
-		listed[st.Site] = true
 	}
-	for site, st := range failed {
-		if !listed[site] {
-			out = append(out, viewOf(st, false))
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Site < out[j].Site })
 	return out
+}
+
+// sweepSometimes sweeps at most every 30 s per process: the panel asks
+// for the list every few seconds, and a sweep looks at processes and
+// ports (tasklist on Windows). The agent sweeps every minute anyway.
+var (
+	sweepMu   sync.Mutex
+	lastSweep time.Time
+)
+
+func sweepSometimes(paths pmdir.Paths) {
+	sweepMu.Lock()
+	due := time.Since(lastSweep) > 30*time.Second
+	if due {
+		lastSweep = time.Now()
+	}
+	sweepMu.Unlock()
+	if due {
+		share.Sweep(paths)
+	}
 }
 
 // ShareOf is one site's share, password included.
@@ -325,11 +340,21 @@ func (a *App) StopShare(name string) error {
 	if name == "" {
 		return nil
 	}
+	// A start still in its slow steps (Caddy, the download) is cancelled
+	// by removing its marker; one with a process is stopped below too.
+	_ = os.Remove(startMarkPath(a.Paths, name))
 	return share.Stop(a.Paths, name)
 }
 
 // StopAllShares ends every share (mullion stop, a TLD change, uninstall).
 func (a *App) StopAllShares() {
+	if entries, err := os.ReadDir(a.Paths.SharesDir()); err == nil {
+		for _, e := range entries {
+			if site, ok := strings.CutSuffix(e.Name(), ".starting"); ok {
+				_ = os.Remove(startMarkPath(a.Paths, site))
+			}
+		}
+	}
 	for _, st := range share.List(a.Paths) {
 		_ = share.Stop(a.Paths, st.Site)
 	}
@@ -342,6 +367,11 @@ func (a *App) ExtendShare(name string, by time.Duration) (ShareView, error) {
 	if by <= 0 {
 		return ShareView{}, errors.New("extend by a positive duration")
 	}
+	unlock, err := lockFor(a.Paths, name, "extend")
+	if err != nil {
+		return ShareView{}, err
+	}
+	defer unlock()
 	st, err := share.Load(a.Paths, name)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -377,6 +407,9 @@ func (a *App) StartShare(ctx context.Context, in ShareInput) (ShareView, error) 
 	if err != nil {
 		return ShareView{}, err
 	}
+	if err := a.checkServedFolders(s); err != nil {
+		return ShareView{}, err
+	}
 	switch {
 	case in.Duration < MinShareDuration:
 		return ShareView{}, fmt.Errorf("a share must last at least %s", MinShareDuration)
@@ -396,6 +429,19 @@ func (a *App) StartShare(ctx context.Context, in ShareInput) (ShareView, error) 
 			return ShareView{}, &OpenPathRiskError{Framework: fw, Reason: reason}
 		}
 	}
+	if !in.AcceptExposedFiles {
+		root := servedRootOf(s)
+		if files := exposedFiles(root); len(files) > 0 {
+			return ShareView{}, &ExposedFilesError{Root: root, Files: files}
+		}
+	}
+	// From here a start of this site is on record: a second one is
+	// refused, and Stop cancels this one.
+	release, err := claimStart(a.Paths, s.Name)
+	if err != nil {
+		return ShareView{}, err
+	}
+	defer release()
 	if st, err := share.Load(a.Paths, s.Name); err == nil {
 		if st.Status != share.StatusFailed {
 			return ShareView{}, fmt.Errorf("%s is already shared%s; stop that share or extend it", s.Name, urlSuffix(st.URL))
@@ -422,10 +468,13 @@ func (a *App) StartShare(ctx context.Context, in ShareInput) (ShareView, error) 
 	if err := ctx.Err(); err != nil {
 		return ShareView{}, err
 	}
+	if !startHeld(a.Paths, s.Name) {
+		return ShareView{}, errStartStopped
+	}
 
 	// The time starts now, after a first share's download.
 	expires := time.Now().Add(in.Duration).Round(0)
-	payload, err := json.Marshal(sharePayload{Site: s.Name, Password: password, Open: open, Expires: expires})
+	payload, err := json.Marshal(sharePayload{Site: s.Name, Password: password, Open: open, Expires: expires, Starter: os.Getpid()})
 	if err != nil {
 		return ShareView{}, err
 	}
@@ -435,6 +484,26 @@ func (a *App) StartShare(ctx context.Context, in ShareInput) (ShareView, error) 
 		return ShareView{}, fmt.Errorf("starting the share: %w", err)
 	}
 	return a.waitShare(ctx, s.Name, child)
+}
+
+// checkOurCaddy makes sure the server the gate will talk to is Mullion's
+// Caddy: the one on the admin port runs Mullion's config, and the
+// process on the site's port (when this user can see it) is Mullion's
+// caddy program. Another web server there would be published instead.
+func checkOurCaddy(a *App, secure bool) error {
+	if !caddy.ServingOurs(a.Paths) {
+		return errors.New("the Caddy running on this machine isn't serving Mullion's sites; run `mullion start` first")
+	}
+	port := 80
+	if secure {
+		port = 443
+	}
+	if pid := share.PortOwner(port); pid > 0 {
+		if exe := share.ProcessPath(pid); exe != "" && !share.SamePath(exe, a.Paths.CaddyExe()) {
+			return fmt.Errorf("port %d belongs to another program (%s), not Mullion's Caddy; a share would publish that program", port, exe)
+		}
+	}
+	return nil
 }
 
 func urlSuffix(u string) string {
@@ -448,7 +517,7 @@ func urlSuffix(u string) string {
 // Mullion's state.
 func (a *App) shareOptions(s config.Site, password string, open []string, expires time.Time) share.Options {
 	return share.Options{Site: s.Name, SiteHost: a.State.Host(s), Secure: s.Secure, Upstream: shareUpstream(s.Secure),
-		Password: password, Open: open, Expires: expires}
+		Password: password, Open: open, Expires: expires, HideDotFiles: servedRootOf(s) != ""}
 }
 
 // waitShare follows a started share-serve through its state file until
@@ -459,8 +528,15 @@ func (a *App) waitShare(ctx context.Context, site string, child *shareChild) (Sh
 	defer t.Stop()
 	deadline := time.Now().Add(shareStartTimeout)
 	tunnelSeen := false
+	// Only a share this child owns is stopped: a failed or cancelled
+	// start must never end another one of the same site.
+	stopMine := func() {
+		if st, err := share.Load(a.Paths, site); err == nil && st.PID == child.pid {
+			_ = share.Stop(a.Paths, site)
+		}
+	}
 	giveUp := func() {
-		_ = share.Stop(a.Paths, site)
+		stopMine()
 		child.kill()
 	}
 	for {
@@ -471,13 +547,17 @@ func (a *App) waitShare(ctx context.Context, site string, child *shareChild) (Sh
 			case share.StatusReady:
 				return viewOf(st, true), nil
 			case share.StatusFailed:
-				giveUp()
+				child.kill()
 				return ShareView{}, fmt.Errorf("the share failed: %s", st.Error)
 			}
 			if st.TunnelPID > 0 && !tunnelSeen {
 				tunnelSeen = true
 				a.progress("Waiting for Cloudflare to publish the address…")
 			}
+		}
+		if !startHeld(a.Paths, site) {
+			giveUp()
+			return ShareView{}, errStartStopped
 		}
 		select {
 		case <-ctx.Done():
@@ -490,11 +570,10 @@ func (a *App) waitShare(ctx context.Context, site string, child *shareChild) (Sh
 					return viewOf(st, true), nil
 				}
 				if st.Status == share.StatusFailed {
-					_ = share.Stop(a.Paths, site)
 					return ShareView{}, fmt.Errorf("the share failed: %s", st.Error)
 				}
 			}
-			_ = share.Stop(a.Paths, site)
+			stopMine()
 			return ShareView{}, fmt.Errorf("the share process exited before the link was ready: %s", a.shareStartFailure(site))
 		case <-t.C:
 		}
@@ -586,8 +665,14 @@ func (a *App) ServeShare(ctx context.Context, r io.Reader) error {
 	if err != nil {
 		return err
 	}
+	if err := a.checkServedFolders(s); err != nil {
+		return err
+	}
 	if err := CheckSharePassword(p.Password); err != nil {
 		return err
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go watchStarter(ctx, cancel, a.Paths, s.Name, p.Starter, 500*time.Millisecond)
 	return share.Serve(ctx, a.Paths, a.shareOptions(s, p.Password, p.Open, p.Expires))
 }

@@ -47,6 +47,11 @@ type Options struct {
 	Password string   // 8 characters or more
 	Open     []string // exact paths or "/prefix/*" that skip the password
 	Expires  time.Time
+	// HideDotFiles answers 404 for any path with a segment that starts
+	// with a dot (.env, .git), except /.well-known/: for sites Caddy
+	// serves from disk. Not for dev servers (Vite serves
+	// /node_modules/.vite/…).
+	HideDotFiles bool
 }
 
 // MinPasswordLen is the shortest password a share accepts.
@@ -315,6 +320,10 @@ func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.handleLogin(w, r)
 		return
 	}
+	if g.opts.HideDotFiles && dotPath(r) {
+		writePlain(w, http.StatusNotFound, "Not found.")
+		return
+	}
 	if fwd := g.open.match(r.RequestURI); fwd != "" {
 		g.forward(w, r, fwd)
 		return
@@ -324,6 +333,32 @@ func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g.loginForm(w, r, http.StatusUnauthorized, "")
+}
+
+// dotPath reports whether the request's path names a dot file or folder
+// in any spelling: both the decoded path and the raw target are split on
+// slashes and backslashes (and the raw one also on encoded ones), and a
+// segment starting with "." or "%2e" counts. Only a leading
+// "/.well-known/" segment is allowed. This is a filter for the common
+// leaks (.env, .git, .htpasswd), not a sandbox: files without a dot,
+// such as db.sqlite, are the owner's to keep out of the web root.
+func dotPath(r *http.Request) bool {
+	raw, _, _ := strings.Cut(r.RequestURI, "?")
+	for i, p := range []string{r.URL.Path, raw} {
+		if i == 1 {
+			p = strings.NewReplacer("%2f", "/", "%2F", "/", "%5c", "/", "%5C", "/").Replace(p)
+		}
+		segs := strings.FieldsFunc(p, func(c rune) bool { return c == '/' || c == '\\' })
+		for j, s := range segs {
+			if j == 0 && s == ".well-known" && len(segs) > 1 && !strings.HasPrefix(segs[1], ".") {
+				continue
+			}
+			if strings.HasPrefix(s, ".") || len(s) >= 3 && strings.EqualFold(s[:3], "%2e") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type forcedPathKey struct{}

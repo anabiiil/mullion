@@ -37,7 +37,7 @@ func TestMain(m *testing.M) {
 	doh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"Status":0,"Answer":[{"name":%q,"type":1,"data":"104.16.0.1"}]}`, r.URL.Query().Get("name"))
 	}))
-	dohURL = doh.URL
+	dohURL, dohURL2, dohDelay = doh.URL, "", 0
 	// The fake cloudflared is steered through these.
 	extraEnvKeys = []string{"FAKE_CF_RECORD", "FAKE_CF_MODE"}
 	if spec := os.Getenv("SHARE_TEST_SERVE"); spec != "" {
@@ -47,7 +47,7 @@ func TestMain(m *testing.M) {
 		}
 		json.Unmarshal([]byte(spec), &s)
 		if os.Getenv("SHARE_TEST_REAL_DOH") != "" {
-			dohURL = realDoH
+			dohURL, dohURL2, dohDelay = realDoH, realDoH2, time.Second
 		}
 		err := Serve(context.Background(), pmdir.Paths{Home: s.Home}, s.Opts)
 		fmt.Fprintln(os.Stderr, "serve:", err)

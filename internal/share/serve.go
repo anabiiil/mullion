@@ -35,8 +35,17 @@ var startTimeout = 60 * time.Second
 // that for a while), and the user's browser would hit it.
 const realDoH = "https://1.1.1.1/dns-query"
 
+// realDoH2 is Google's JSON resolver, which answers in the same format.
+const realDoH2 = "https://dns.google/resolve"
+
 var (
 	dohURL  = realDoH
+	// dohURL2 is asked at the same time ("" = not at all): a resolver
+	// that cached an early miss doesn't hold the share back.
+	dohURL2 = realDoH2
+	// dohDelay is the pause after the tunnel is ready before the first
+	// question, so the record has a chance to exist.
+	dohDelay = time.Second
 	dohWait = 30 * time.Second // then ready anyway, with a note
 	dohPoll = 500 * time.Millisecond
 )
@@ -201,7 +210,7 @@ func Serve(ctx context.Context, paths pmdir.Paths, o Options) (err error) {
 		return nil
 	case !resolved:
 		note = dnsNote
-		logger.Printf("%s did not resolve through %s within %s; showing it anyway", host, dohURL, dohWait)
+		logger.Printf("%s did not resolve through %s or %s within %s; showing it anyway", host, dohURL, dohURL2, dohWait)
 	}
 	if err := update(paths, o.Site, pid, func(s *State) { s.URL, s.Status, s.Note = public, StatusReady, note }); err != nil {
 		return err
@@ -292,11 +301,16 @@ var (
 func waitDNS(ctx context.Context, host string, abort func() error) (bool, error) {
 	client := &http.Client{Timeout: 3 * time.Second}
 	deadline := time.Now().Add(dohWait)
+	select {
+	case <-ctx.Done():
+		return false, nil
+	case <-time.After(dohDelay):
+	}
 	for {
 		if err := abort(); err != nil {
 			return false, err
 		}
-		if resolves(ctx, client, host) {
+		if resolvesAny(ctx, client, host) {
 			return true, nil
 		}
 		if time.Now().Add(dohPoll).After(deadline) {
@@ -326,8 +340,29 @@ func openShareLog(paths pmdir.Paths, site string) (*os.File, *cappedLog, error) 
 	return f, newCappedLog(f, maxLog), nil
 }
 
-func resolves(ctx context.Context, c *http.Client, host string) bool {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, dohURL+"?name="+host+"&type=A", nil)
+// resolvesAny asks every configured resolver at once and reports true at
+// the first positive answer (or false once all said no).
+func resolvesAny(ctx context.Context, c *http.Client, host string) bool {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	urls := []string{dohURL}
+	if dohURL2 != "" {
+		urls = append(urls, dohURL2)
+	}
+	answers := make(chan bool, len(urls))
+	for _, u := range urls {
+		go func(u string) { answers <- resolves(ctx, c, u, host) }(u)
+	}
+	for range urls {
+		if <-answers {
+			return true
+		}
+	}
+	return false
+}
+
+func resolves(ctx context.Context, c *http.Client, base, host string) bool {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"?name="+host+"&type=A", nil)
 	if err != nil {
 		return false
 	}
