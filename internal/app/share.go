@@ -201,7 +201,8 @@ func (a *App) shareSite(name string) (config.Site, error) {
 	return *s, nil
 }
 
-func checkSharePassword(p string) error {
+// CheckSharePassword applies the rules for a password the user chose.
+func CheckSharePassword(p string) error {
 	if utf8.RuneCountInString(p) < share.MinPasswordLen {
 		return fmt.Errorf("the password must have at least %d characters", share.MinPasswordLen)
 	}
@@ -365,7 +366,7 @@ func (a *App) StartShare(ctx context.Context, in ShareInput) (ShareView, error) 
 	password := in.Password
 	if password == "" {
 		password = GenerateSharePassword()
-	} else if err := checkSharePassword(password); err != nil {
+	} else if err := CheckSharePassword(password); err != nil {
 		return ShareView{}, err
 	}
 	open := cleanOpenPaths(in.Open)
@@ -564,7 +565,7 @@ func (a *App) ServeShare(ctx context.Context, r io.Reader) error {
 	if err != nil {
 		return err
 	}
-	if err := checkSharePassword(p.Password); err != nil {
+	if err := CheckSharePassword(p.Password); err != nil {
 		return err
 	}
 	return share.Serve(ctx, a.Paths, a.shareOptions(s, p.Password, p.Open, p.Expires))

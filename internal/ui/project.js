@@ -491,6 +491,7 @@
           <button class="sm" data-hero="mterm" data-mterm hidden title="Open this folder as a new tab in Mullion Terminal">${ICON.open}Mullion Terminal</button>
           <button class="sm" data-hero="copy" title="copy ${esc(info.path)}">${ICON.copy}Copy path</button>
           <button class="sm" data-hero="reveal">${ICON.folder}${reveal}</button>
+          <button class="sm" data-hero="share" title="Share this site through a temporary, password-protected public link">Share</button>
         </div>
       </div>
       <div class="mp-hero-meta">
@@ -501,7 +502,9 @@
             <span class="switch"><input type="checkbox" data-hero="secure" ${info.secure ? 'checked' : ''}><i></i></span>HTTPS</label>
         </div>
         <div class="mp-path" title="${esc(info.path)}">${ICON.folder.replace('<svg', '<svg width="13" height="13" style="flex:none"')}<span><bdi>${esc(info.path)}</bdi></span></div>
-      </div>`;
+      </div>
+      <div class="mp-share-slot" data-share-slot></div>`;
+    mountShare();
     const q = s => els.hero.querySelector(`[data-hero="${s}"]`);
     q('open').onclick = () => window.open(info.url, '_blank');
     q('term').onclick = () => openTerminal();
@@ -514,6 +517,12 @@
     if (q('opreset')) q('opreset').onclick = () => action('Resetting OPcache…', '/api/php/opcache/reset', { version: info.php }, 'OPcache reset — the next requests compile your current code');
     const ver = q('php') || q('node');
     if (ver) ver.onclick = () => (isPHP() ? changePHP() : changeNode());
+  }
+
+  // The Share button and the share's live card belong to share.js.
+  function mountShare() {
+    if (window.MullionShare) window.MullionShare.mountHero(els.hero, cur);
+    else { const b = els.hero.querySelector('[data-hero="share"]'); if (b) b.hidden = true; }
   }
 
   function setSecure(on) {

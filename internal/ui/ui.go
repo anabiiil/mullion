@@ -349,6 +349,8 @@ func newMux(token string) *http.ServeMux {
 	// The project page's Performance tab (perf.go).
 	registerPerf(api, mux, token)
 	registerProfiler(api, mux)
+	// Sharing a site through a public link (share.go).
+	registerShare(api, mux)
 
 	api("/api/state", getState)
 	api("/api/start", func(a *app.App, r *http.Request) (any, error) {

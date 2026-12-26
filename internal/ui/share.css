@@ -1,0 +1,103 @@
+/* share.css — the Share dialog, the live card in the project header, the
+   badges and the Overview line (share.js). Built on the panel's own
+   variables, so light and dark follow the theme. */
+
+/* header button while shared */
+button.sh-on { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, var(--border-strong)); background: var(--ok-bg); }
+button.sh-on:hover { color: var(--ok); border-color: var(--ok); }
+
+/* the slot under the header's meta row */
+.mp-share-slot:empty { display: none; }
+.mp-share-slot { margin-top: 14px; }
+
+.sh-card { border: 1px solid var(--border); background: var(--inset); border-radius: 14px; padding: 14px 16px; }
+.sh-card .spacer { flex: 1; }
+.sh-slim { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 13px; }
+.sh-slim > svg { width: 18px; height: 18px; flex: none; color: var(--muted); }
+.sh-slim .spin { width: 18px; height: 18px; }
+.sh-slim .sh-msg, .sh-slim .sh-status { min-width: 0; overflow-wrap: anywhere; }
+.sh-bad { background: var(--bad-bg); border-color: color-mix(in srgb, var(--bad) 30%, transparent); }
+.sh-bad > svg { color: var(--bad); }
+.sh-ended > svg { color: var(--faint); }
+
+.sh-live { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 18px; align-items: start;
+           border-color: color-mix(in srgb, var(--ok) 35%, var(--border)); background: color-mix(in srgb, var(--ok-bg) 55%, var(--card)); }
+.sh-qr { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.sh-qr svg { width: 132px; height: 132px; display: block; border-radius: 8px; background: #fff;
+             box-shadow: 0 0 0 1px var(--border); }
+.sh-qr span { font-size: 10.5px; color: var(--muted); text-align: center; max-width: 132px; line-height: 1.3; }
+.sh-main { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.sh-head { display: flex; align-items: baseline; gap: 7px; flex-wrap: wrap; font-size: 13.5px; }
+.sh-live-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--ok); align-self: center; flex: none;
+               box-shadow: 0 0 0 4px var(--ok-bg); animation: sh-pulse 2s ease-in-out infinite; }
+@keyframes sh-pulse { 50% { box-shadow: 0 0 0 7px transparent; } }
+@media (prefers-reduced-motion: reduce) { .sh-live-dot { animation: none; } }
+.sh-left { font-weight: 650; font-variant-numeric: tabular-nums; }
+.sh-field { display: grid; grid-template-columns: 76px minmax(0, 1fr) auto auto; gap: 8px; align-items: center; }
+.sh-field input { width: 100%; min-width: 0; padding: 6px 10px; font-size: 12.5px; border-radius: 8px;
+                  background: var(--card); text-overflow: ellipsis; }
+.sh-field button, .sh-actions button, .sh-pwrow button, .sh-dialog .modal-actions button, .sh-ov-act button {
+  display: inline-flex; align-items: center; gap: 6px; }
+.sh-field button svg, .sh-actions button svg, .sh-pwrow button svg, .sh-dialog button svg { width: 13px; height: 13px; flex: none; }
+.sh-field .label, .sh-actions .label, .sh-open .label { font-size: 11.5px; }
+.sh-masked { letter-spacing: 2px; }
+.sh-open { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.sh-open code { font: 500 11.5px var(--mono); background: var(--card); border: 1px solid var(--border); border-radius: 6px; padding: 1px 7px; }
+.sh-note { font-size: 12px; color: var(--warn-text); }
+.sh-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-top: 4px; }
+.sh-actions .label { margin-right: 4px; }
+
+@media (max-width: 720px) {
+  .sh-live { grid-template-columns: minmax(0, 1fr); }
+  .sh-qr { flex-direction: row; justify-content: flex-start; }
+  .sh-field { grid-template-columns: minmax(0, 1fr) auto auto; }
+  .sh-field .label { grid-column: 1 / -1; }
+}
+
+/* badges */
+.badge.sh-badge { display: inline-flex; align-items: center; gap: 4px; color: var(--ok); background: var(--ok-bg); border-color: transparent; }
+.badge.sh-badge svg { width: 11px; height: 11px; }
+.badge.sh-badge.starting { color: var(--muted); background: var(--inset); border-color: var(--border); }
+.sh-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex: none; margin-left: 2px; }
+.sh-dot.starting { background: var(--faint); }
+
+/* Overview */
+#share-overview { display: flex; flex-direction: column; gap: 8px; margin-bottom: 18px; }
+#share-overview[hidden] { display: none; }
+.sh-ov-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 14px; border-radius: 14px;
+             background: color-mix(in srgb, var(--ok-bg) 60%, var(--card)); border: 1px solid color-mix(in srgb, var(--ok) 30%, var(--border)); }
+.sh-ov-ic svg { width: 17px; height: 17px; color: var(--ok); display: block; }
+.sh-ov-txt { flex: 1; min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
+.sh-ov-txt a { color: inherit; }
+.sh-ov-act { display: flex; gap: 6px; }
+
+/* dialog */
+.modal-card.sh-dialog { max-width: 500px; }
+.sh-dialog .modal-title { display: flex; align-items: center; gap: 9px; }
+.sh-dialog .modal-title svg { width: 18px; height: 18px; color: var(--accent); }
+.sh-warn { display: flex; gap: 9px; align-items: flex-start; margin-top: 12px; padding: 9px 12px; border-radius: 12px;
+           background: var(--warn-bg); color: var(--warn-text); border: 1px solid var(--warn-line); font-size: 12.5px; line-height: 1.5; }
+.sh-warn svg { width: 15px; height: 15px; flex: none; margin-top: 2px; }
+.sh-warn[hidden], .sh-dialog [hidden] { display: none; }
+.sh-group { margin: 16px 0 0; padding: 0; border: 0; min-width: 0; }
+.sh-group legend, .sh-lbl { display: block; font-size: 11px; font-weight: 700; color: var(--muted); margin-bottom: 7px;
+                            text-transform: uppercase; letter-spacing: .6px; padding: 0; }
+.sh-more .sh-lbl { text-transform: none; letter-spacing: 0; font-weight: 500; font-size: 12px; line-height: 1.5; margin-top: 8px; }
+.sh-seg { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.sh-seg label { position: relative; cursor: pointer; }
+.sh-seg input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.sh-seg span { display: block; text-align: center; padding: 7px 4px; border-radius: 10px; font-size: 12.5px; font-weight: 600;
+               border: 1px solid var(--border-strong); background: var(--card); }
+.sh-seg input:checked + span { background: var(--seg-active); color: var(--seg-active-text); border-color: var(--seg-active); }
+.sh-seg input:focus-visible + span { box-shadow: 0 0 0 3px var(--accent-ring); }
+.sh-pwrow { display: flex; gap: 8px; }
+.sh-pwrow input { flex: 1; min-width: 0; font-size: 13.5px; letter-spacing: .5px; }
+.sh-hint { font-size: 11.5px; color: var(--muted); margin-top: 5px; }
+.sh-more summary { cursor: pointer; font-size: 12.5px; font-weight: 650; color: var(--text); }
+.sh-more summary:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--accent-ring); border-radius: 6px; }
+.sh-more textarea { width: 100%; resize: vertical; font-size: 12.5px; }
+.sh-more code, .sh-facts code { font: 500 11.5px var(--mono); }
+.sh-facts { margin: 8px 0 0; padding-left: 18px; font-size: 12px; color: var(--muted); line-height: 1.55; }
+.sh-facts li + li { margin-top: 3px; }
+.sh-err { margin-top: 14px; font-size: 12.5px; color: var(--bad); background: var(--bad-bg); border-radius: 10px; padding: 8px 12px; }
+.sh-dialog .modal-check { margin-top: 10px; }

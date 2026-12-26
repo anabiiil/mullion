@@ -864,6 +864,7 @@
       <!-- ═══ OVERVIEW ═══ -->
       <div class="page" id="page-overview">
         <div id="shadow-warn" class="warn" style="display:none"></div>
+        <div id="share-overview" hidden aria-label="Shared sites"></div>
         <div class="stats">
           <div class="stat feature" data-go="overview">
             <span class="k"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg> Services</span>
@@ -1917,6 +1918,7 @@ window.MullionLogos = window.MullionLogos || { has: () => false, img: () => '', 
   glyph: () => ({ color: 'var(--faint)', html: '' }), set() {}, fill() {} };
 </script>
 <script src="/terminal.js"></script>
+<script src="/share.js"></script>
 <script src="/project.js"></script>
 <script src="/profiler.js"></script>
 <script>
@@ -3593,7 +3595,7 @@ function siteCard(x) {
       <div class="sc-title"><button type="button" class="sc-name" data-a="manage" title="Open the ${esc(x.name)} project page (⌘/Ctrl-click: new tab)">${esc(x.name)}</button>${hostLink(x)}</div>
       <button class="icon-btn${x.pinned ? ' pin-on' : ''}" data-a="pin" title="${x.pinned ? 'Unpin' : 'Pin to the top'}">${I.star}</button>
     </div>
-    <div class="sc-badges">${siteBadges(x)}${gitChip(x)}</div>
+    <div class="sc-badges">${siteBadges(x)}${gitChip(x)}${window.MullionShare ? MullionShare.badge(x.name) : ''}</div>
     ${chips}
     <div class="sc-status"><span class="sdot ${st.cls}"></span><span class="txt" title="${esc(st.title || st.text)}">${esc(st.text)}</span>${devButtons(x)}</div>
     <div class="sc-path"><span class="p" title="${esc(x.path)}"><bdi>${esc(x.path)}</bdi></span>
@@ -3993,7 +3995,7 @@ function renderTabStrip() {
     return `<div class="ptab${on ? ' active' : ''}" role="tab" tabindex="0" draggable="true"
         aria-selected="${on}" data-tab="${t.id}" title="${esc(t.name)}">
       ${fwMark(x ? MullionLogos.site(x) : 'unknown', 'xs')}
-      <span class="nm">${esc(t.name)}</span>${watchAlerts && watchAlerts.has(t.name) ? '<span class="wdot" title="new exceptions — see the Watch tab"></span>' : ''}
+      <span class="nm">${esc(t.name)}</span>${watchAlerts && watchAlerts.has(t.name) ? '<span class="wdot" title="new exceptions — see the Watch tab"></span>' : ''}${window.MullionShare ? MullionShare.badge(t.name, true) : ''}
       <span class="x" data-close="${t.id}" title="Close tab" role="button">${X_ICON}</span></div>`;
   }).join('');
   // Bring the active tab into view by scrolling the strip sideways only:
