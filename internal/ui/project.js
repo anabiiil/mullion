@@ -4838,6 +4838,7 @@
   // /api/frankenphp/builds (what is installed, what could be). The select
   // values are "fpm", "frankenphp:<PHP branch>" and "install".
   let frk = null, frkSite = '', frkBuilds = null;
+  let octJob = null; // the running or failed Install Octane job of this page load
   const frkOn = () => !!frk && frkSite === cur && frk.server === 'frankenphp';
   const phpBranchOf = v => String(v || '').split('.').slice(0, 2).join('.');
   const frkSitePhp = () => info.php || info.globalPhp || '';
@@ -4916,26 +4917,139 @@
     sel.disabled = false;
     sel.innerHTML = frkOptions();
     if (frk.server !== 'frankenphp') {
-      box.innerHTML = frkBuilds && !frkBuilds.supported && frkBuilds.error ? `<div class="mp-sub">${esc(frkBuilds.error)}</div>` : '';
+      const lines = [];
+      if (frkBuilds && !frkBuilds.supported && frkBuilds.error) lines.push(frkBuilds.error);
+      if (isLaravel()) lines.push('Laravel Octane (worker mode) is available on FrankenPHP.');
+      box.innerHTML = lines.map(l => `<div class="mp-sub">${esc(l)}</div>`).join('');
       return;
     }
-    const noOctane = !frk.octaneInstalled && !frk.worker;
     const curTag = frkParts(frk.tag), curPhp = frk.phpVersion || curTag.php;
     const build = frkBuilds && (frkBuilds.installed || []).find(b => b.id === frk.tag);
     const newer = build && build.update;
     box.innerHTML = `<div class="mp-status"><span class="mp-dot ${frk.running ? 'on' : ''}"></span>FrankenPHP <span class="mono">${esc(curTag.tag || '—')}</span> · PHP <span class="mono">${esc(curPhp || '—')}</span> · ${frk.running ? 'running' + (frk.port ? ' on <span class="mono">:' + frk.port + '</span>' : '') : 'stopped'}</div>
       <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-top:8px">
-        <label class="toggle" ${noOctane ? 'title="Worker mode needs Laravel Octane — run: composer require laravel/octane"' : ''}><span class="switch"><input type="checkbox" data-id="mp-frk-worker" ${frk.worker ? 'checked' : ''} ${noOctane ? 'disabled' : ''}><i></i></span>Worker mode (Octane)</label>
         <button class="sm" data-id="mp-frk-log">View log</button>
         ${newer ? `<button class="sm primary" data-id="mp-frk-update" title="${esc(frkUpdateLabel(build.update))} is available">Update to ${esc(frkUpdateLabel(build.update))}</button>` : ''}
       </div>
-      <div class="mp-sub" style="margin-top:6px">${esc(frkHint(frk))}</div>`;
-    box.querySelector('[data-id="mp-frk-worker"]').onchange = e => setServer('frankenphp', frk.branch || '', e.target.checked);
+      <div class="mp-sub" style="margin-top:6px">${esc(frkHint(frk))}</div>
+      ${octaneHTML()}`;
     box.querySelector('[data-id="mp-frk-log"]').onclick = () => openLogModal(
       { name: 'FrankenPHP — ' + cur, command: frk.log || '' },
       async n => (await call('/api/sites/franken/log', { name: cur, lines: n })).log);
     const up = box.querySelector('[data-id="mp-frk-update"]');
     if (up) up.onclick = () => updateFranken(build.branch);
+    bindOctane(box);
+  }
+  /* ── Laravel Octane (the Server row's card on FrankenPHP) ─────── */
+  // Octane matters for a Laravel site, or one that already runs it.
+  const octaneShown = () => !!frk && (isLaravel() || (frk.octane && frk.octane.installed) || !!frk.worker);
+  // (A job followed by an earlier page load can no longer be shown: nobody updates it.)
+  const octaneJobShown = () => !!octJob && octJob.site === cur && octJob.gen === gen;
+  const OCTANE_HINT = 'Worker mode keeps the app in memory between requests, which makes it much faster. ' +
+    'A static property or a singleton that holds the request or the user then leaks into the next request: ' +
+    'bind per-request state as scoped, not singleton.';
+  function octaneHTML() {
+    if (!octaneShown()) return '';
+    const o = frk.octane || {};
+    const running = octaneJobShown() && octJob.running;
+    let body = '';
+    if (!o.installed && !frk.worker) {
+      body = o.canInstall
+        ? `<div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap">
+            <button class="sm primary" data-id="mp-oct-install" ${running ? 'disabled' : ''}>Install Octane</button>
+            <span class="mp-sub">Adds <span class="mono">laravel/octane</span> to <span class="mono">composer.json</span>, then turns worker mode on.</span></div>`
+        : `<div class="mp-sub">${esc(o.installNote || 'Worker mode needs Laravel Octane — run: composer require laravel/octane')}</div>`;
+    } else {
+      const watchOn = !!o.watch && !!o.watchSupported;
+      body = `<div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap">
+          <label class="toggle"><span class="switch"><input type="checkbox" data-id="mp-frk-worker" ${frk.worker ? 'checked' : ''} ${running ? 'disabled' : ''}><i></i></span>Worker mode</label>
+          ${frk.worker ? '<button class="sm" data-id="mp-oct-reload" title="Boot the app again from the files on disk, without stopping the site">Reload</button>' : ''}
+        </div>
+        ${frk.worker ? `<div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap; margin-top:10px">
+          <label class="toggle" ${o.watchNote ? `title="${esc(o.watchNote)}"` : ''}><span class="switch"><input type="checkbox" data-id="mp-oct-watch" ${watchOn ? 'checked' : ''} ${o.watchSupported ? '' : 'disabled'}><i></i></span>Auto reload</label>
+          <label class="mp-oct-n" title="Octane workers for this site. Changing it restarts the server."><span class="mp-sub">Workers</span>
+            <input type="number" class="mono" data-id="mp-oct-workers" min="1" max="64" value="${esc(o.workers || 2)}"></label>
+        </div>
+        <div class="mp-sub" style="margin-top:6px">${esc(o.watchNote || 'Code changes show up on their own, without a restart.')}</div>` : ''}
+        <div class="mp-sub" style="margin-top:8px">${esc(OCTANE_HINT)}</div>`;
+    }
+    return `<div class="mp-octane"><div class="mp-octane-h">Laravel Octane${o.installed && o.version ? ` <span class="mono">${esc(o.version)}</span>` : ''}</div>${body}
+      <div data-id="mp-oct-jobbox">${octaneJobShown() ? octaneJobHTML() : ''}</div></div>`;
+  }
+  function octaneJobHTML() {
+    return `<div class="mp-octjob"><div class="mp-octjob-h"><b data-id="mp-oct-job-title"></b><span data-id="mp-oct-job-badge"></span>
+        <button class="sm danger" data-id="mp-oct-stop" hidden>Stop</button><button class="sm" data-id="mp-oct-dismiss" hidden>Dismiss</button></div>
+      <pre class="mp-term short" data-id="mp-oct-out"></pre></div>`;
+  }
+  function bindOctane(box) {
+    const w = box.querySelector('[data-id="mp-frk-worker"]');
+    if (w) w.onchange = e => setServer('frankenphp', frk.branch || '', e.target.checked);
+    const inst = box.querySelector('[data-id="mp-oct-install"]');
+    if (inst) inst.onclick = installOctane;
+    const rl = box.querySelector('[data-id="mp-oct-reload"]');
+    if (rl) rl.onclick = () => octaneCall('Reloading the workers…', '/api/sites/octane/reload', { name: cur }, 'Workers reloaded');
+    const watch = box.querySelector('[data-id="mp-oct-watch"]');
+    if (watch) watch.onchange = () => saveOctane(watch.checked, frk.octane.workers);
+    const n = box.querySelector('[data-id="mp-oct-workers"]');
+    if (n) n.onchange = () => {
+      const v = Number(n.value);
+      if (!Number.isInteger(v) || v < 1 || v > 64) { say('Use a whole number from 1 to 64'); n.value = frk.octane.workers; return; }
+      if (v !== frk.octane.workers) saveOctane(frk.octane.watch, v);
+    };
+    if (octaneJobShown()) paintOctJob();
+  }
+  // octaneCall runs one Octane request behind the overlay and re-reads the card.
+  async function octaneCall(label, path, body, done) {
+    const site = cur;
+    await action(label, path, body, done);
+    if (!destroyed && site === cur) await loadFranken();
+  }
+  function saveOctane(watch, workers) {
+    return octaneCall('Restarting the server…', '/api/sites/octane/set', { name: cur, workers, watch },
+      'Octane settings saved');
+  }
+  // installOctane asks first (it edits composer.json), then follows the
+  // job that runs Composer and turns worker mode on.
+  async function installOctane() {
+    if (octaneJobShown() && octJob.running) return;
+    const ok = await confirmBox({
+      title: 'Install Laravel Octane?',
+      message: `Runs <span class="mono">composer require laravel/octane</span> in <span class="mono">${esc(cur)}</span>. This edits <span class="mono">composer.json</span> and <span class="mono">composer.lock</span>. Then worker mode is turned on.`,
+      confirmText: 'Install Octane',
+    });
+    if (!ok) return;
+    const g = gen, site = cur;
+    let id;
+    try { ({ job: id } = await call('/api/sites/octane/install', { name: site })); }
+    catch (e) { say('Error: ' + e.message); return; }
+    const j = octJob = { site, gen: g, id, running: true, st: { log: '' }, error: '' };
+    paintFranken();
+    const st = await follow(id, s => { j.st = s; if (!s.done) paintOctJob(); });
+    j.running = false;
+    j.st = st || j.st;
+    j.error = (st && st.error) || '';
+    if (!live(g)) return;
+    if (!j.error && octJob === j) octJob = null;
+    say(j.error ? 'Installing Octane failed' : 'Octane installed — worker mode is on');
+    refreshPanel();
+    if (!destroyed) { reloadInfo(); if (site === cur) await loadFranken(); }
+  }
+  function paintOctJob() {
+    const j = octJob;
+    if (tab !== 'settings' || !els.panel || !j || j.site !== cur) return;
+    const q = k => els.panel.querySelector(`[data-id="${k}"]`);
+    const out = q('mp-oct-out');
+    if (!out) return;
+    q('mp-oct-job-title').textContent = j.running ? 'Installing Laravel Octane…' : 'Installing Laravel Octane';
+    q('mp-oct-job-badge').innerHTML = j.running ? '<span class="badge mp-exit run">running…</span>'
+      : j.error ? `<span class="badge mp-exit bad" title="${esc(j.error)}">failed</span>` : '<span class="badge mp-exit ok">done</span>';
+    q('mp-oct-stop').hidden = !j.running;
+    q('mp-oct-stop').onclick = () => call('/api/project/cancel', { id: j.id }).catch(e => say('Error: ' + e.message));
+    q('mp-oct-dismiss').hidden = j.running;
+    q('mp-oct-dismiss').onclick = () => { octJob = null; paintFranken(); };
+    const st = Object.assign({}, j.st);
+    if (!j.running && j.error && !(st.log || '').includes(j.error)) st.log = (st.log || '') + '\n\x1b[31m' + j.error + '\x1b[0m\n';
+    paintTerm(out, st, j.running ? 'Starting…' : '(no output)');
   }
   // pickServer handles the Server select: PHP-FPM, a FrankenPHP build of
   // one PHP branch, or the way to install another (the PHP page's card).

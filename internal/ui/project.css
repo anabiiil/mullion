@@ -102,6 +102,16 @@ html[data-theme=dark] .mp-seg button.active { background: var(--seg-active); col
 .mp-kv > div:nth-last-child(-n+2) { border-bottom: none; }
 .mp-kv .k { font-size: 12.5px; font-weight: 650; color: var(--text); flex-direction: column; align-items: flex-start; gap: 2px; }
 .mp-kv .k small { font-weight: 500; color: var(--muted); font-size: 11.5px; }
+/* Laravel Octane, inside the Settings tab's Server row */
+.mp-octane { flex-basis: 100%; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--row); }
+.mp-octane-h { font-size: 11.5px; font-weight: 700; letter-spacing: .3px; color: var(--muted); margin-bottom: 8px; }
+.mp-octane-h .mono { font-weight: 500; }
+.mp-oct-n { display: inline-flex; align-items: center; gap: 8px; }
+.mp-oct-n input { width: 76px; }
+.mp-octjob { margin-top: 12px; }
+.mp-octjob-h { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; font-size: 12.5px; }
+.mp-octjob-h button { margin-left: auto; }
+.mp-octjob-h button[hidden] { display: none; }
 .mp-icon-btn { width: 28px; height: 28px; padding: 0; border-radius: 8px; flex: none;
                display: inline-flex; align-items: center; justify-content: center;
                border: 1px solid transparent; background: transparent; color: var(--faint); }

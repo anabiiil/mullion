@@ -93,6 +93,22 @@ type linkResult struct {
 // talks to the global Caddy.
 var applySite = func(a *app.App) error { return a.Apply() }
 
+// The Octane steps of the panel's endpoints, variables so tests can
+// stand in for them: they apply state to the machine, run Composer and
+// talk to a FrankenPHP server.
+var (
+	octaneSet = func(a *app.App, name string, workers int, watch bool) error {
+		return a.SetOctane(name, workers, watch)
+	}
+	octaneReload  = func(a *app.App, name string) error { return a.ReloadOctane(name) }
+	octaneInstall = func(ctx context.Context, a *app.App, name string, out func([]byte)) error {
+		return a.InstallOctane(ctx, name, out)
+	}
+	octaneEnable = func(ctx context.Context, a *app.App, name string, workers int, watch bool, progress func(string)) error {
+		return a.EnableOctane(ctx, name, workers, watch, progress)
+	}
+)
+
 // startApplyJob runs applySite(a) as a background job whose status line
 // follows Apply's progress, and returns its id. The job owns a from
 // here on — the request that loaded it must not touch it again.
@@ -1822,6 +1838,84 @@ func registerFranken(api apiRegistrar) {
 		if err != nil {
 			return nil, err
 		}
+		return map[string]string{"job": id}, nil
+	})
+	// Laravel Octane: the worker count and auto reload (applied at once),
+	// a reload of the running workers, and Install, a job that streams
+	// Composer and then turns worker mode on.
+	api("/api/sites/octane/set", func(a *app.App, r *http.Request) (any, error) {
+		var in struct {
+			Name    string
+			Workers int
+			Watch   bool
+		}
+		if err := decodeJSON(r, &in); err != nil {
+			return nil, err
+		}
+		if a.State.FindSite(in.Name) == nil {
+			return nil, fmt.Errorf("no site named %q", in.Name)
+		}
+		if err := octaneSet(a, in.Name, in.Workers, in.Watch); err != nil {
+			return nil, err
+		}
+		return "ok", nil
+	})
+	api("/api/sites/octane/reload", func(a *app.App, r *http.Request) (any, error) {
+		name, err := siteName(r)
+		if err != nil {
+			return nil, err
+		}
+		if a.State.FindSite(name) == nil {
+			return nil, fmt.Errorf("no site named %q", name)
+		}
+		if err := octaneReload(a, name); err != nil {
+			return nil, err
+		}
+		return "ok", nil
+	})
+	api("/api/sites/octane/install", func(a *app.App, r *http.Request) (any, error) {
+		name, err := siteName(r)
+		if err != nil {
+			return nil, err
+		}
+		info, err := a.FrankenInfo(name)
+		if err != nil {
+			return nil, err
+		}
+		if info.Octane.Installed {
+			return nil, fmt.Errorf("Laravel Octane is already installed in %s", name)
+		}
+		if !info.Octane.CanInstall {
+			return nil, errors.New(info.Octane.InstallNote)
+		}
+		// Composer shares the Packages tab's rule: one operation per site.
+		if !claimPackageOp(name) {
+			return nil, fmt.Errorf("another package operation is still running for %s — wait for it to finish", name)
+		}
+		id := startCancellable(func(ctx context.Context, setStatus func(string), appendLog func([]byte)) (any, error) {
+			defer releasePackageOp(name)
+			setStatus("Installing laravel/octane…")
+			if err := octaneInstall(ctx, a, name, appendLog); err != nil {
+				return nil, err
+			}
+			// Composer may have run for minutes: turn worker mode on from
+			// the state as it is now, not the one this request read.
+			a2, err := app.New()
+			if err != nil {
+				return nil, err
+			}
+			a2.Progress = setStatus
+			workers, watch := config.DefaultOctaneWorkers, true
+			if s := a2.State.FindSite(name); s != nil && s.Franken != nil {
+				workers, watch = s.Franken.WorkerCount(), s.Franken.AutoReload()
+			}
+			setStatus("Turning on worker mode…")
+			appendLog([]byte("\n\x1b[2mTurning on worker mode…\x1b[0m\n"))
+			if err := octaneEnable(ctx, a2, name, workers, watch, setStatus); err != nil {
+				return nil, err
+			}
+			return "ok", nil // a non-empty result tells the page it worked
+		})
 		return map[string]string{"job": id}, nil
 	})
 	api("/api/sites/franken", func(a *app.App, r *http.Request) (any, error) {
