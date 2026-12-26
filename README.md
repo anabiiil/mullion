@@ -285,7 +285,7 @@ Click a project's name to open its page:
 | **Terminal** | A shell in the project folder with the project's PHP and Node. |
 | **Watch** | What the site does while you use it, live: requests, logs and exceptions, `dump()` output, and for Laravel queries (N+1, slow, duplicates), jobs, cache, events, views, HTTP calls and a per-request timeline. See [Watching a site](#watching-a-site). |
 | **Domains** | Add subdomain aliases and the `*` wildcard; frontend sites can also change their dev-server port here. |
-| **Settings** | PHP or Node version for this site, the server (PHP-FPM or FrankenPHP, with Laravel Octane), dev/build mode, HTTPS, rename, and unlink. |
+| **Settings** | PHP or Node version for this site, the server (PHP-FPM or FrankenPHP, with Laravel Octane), dev/build mode, HTTPS, the project file (`mullion.yml`), rename, and unlink. |
 
 <p align="center">
   <img src="docs/assets/screenshots/project-commands.png" alt="A project's Commands tab running php artisan migrate:status" width="820">
@@ -530,6 +530,85 @@ with HMR and websockets working.
   (`mullion dev idle --site <name> …`).
 - **Dev or build.** `mullion serve build` serves the last production
   build instead, and builds it if there isn't one yet.
+
+### The project file: `mullion.yml`
+
+A `mullion.yml` in the project says what it needs on a developer's
+machine. Commit it; a teammate who clones the project runs `mullion up`
+and gets the same setup.
+
+```yaml
+version: 1
+name: shop                # default: the folder's name
+php: "8.4"                # a branch or a full version
+node: "22"
+server: octane            # fpm | frankenphp | octane
+octane:
+  workers: 2
+  watch: true
+https: true
+domains: [api, "*"]       # subdomains of the site
+database:
+  engine: mysql           # mysql | postgres | mongodb | sqlserver
+  version: "8.4"
+  name: shop
+services: [redis, mail]
+workers:
+  - name: Queue
+    command: php artisan queue:work
+    autostart: true
+setup:                    # run once, in order, by mullion up
+  - composer install
+  - npm ci
+  - php artisan migrate
+```
+
+Every key but `version` is optional; `type` (php, node, static) and
+`build_dir` (static sites) exist too. An unknown key is an error that
+names it and its line. There is no password field: the file never
+carries secrets.
+
+**`mullion up`** (in the project or a subfolder) compares the file with
+this machine and prints the plan, with every command the file would run
+in full, then asks once. It installs the PHP and Node versions, links the
+site (or updates its versions, HTTPS, domains and build folder), installs
+and starts the database and creates it, installs and starts Redis and
+Mail, creates `.env` from `.env.example` with this machine's `DB_*`,
+`REDIS_*`, `MAIL_*` and `APP_URL` values (and a new `APP_KEY` for
+Laravel), runs the setup commands with live output, and only then starts
+FrankenPHP or Octane, the dev server and the workers. On a fresh clone
+there is no `vendor/` or `node_modules/` yet, so nothing that needs them
+starts before the setup commands are done.
+
+- Run it again and it does nothing and asks nothing when nothing changed.
+  The setup commands run once per list; a changed list is shown and asked
+  for again (`--setup` runs it anyway, `--skip-setup` leaves it out).
+- The file comes from a repository, so nothing in it runs on link, on
+  opening the panel or from the agent. Worker commands enter Mullion only
+  through an approved `up`; a later edit of the file does nothing until
+  the next one. Without a terminal, `up` needs `--yes`. Hidden characters
+  in commands are refused.
+- It never fights the machine: Mullion runs one MySQL for all projects,
+  so another installed version is kept (and said so); nothing is
+  switched, uninstalled or dropped. An existing `.env` is never edited;
+  its differences are listed.
+- Workers from the file are marked: `up` updates them and removes the
+  ones that left the file. Workers you added by hand are never touched.
+- A step that fails stops the run; running `up` again continues.
+
+**`mullion init`** writes `mullion.yml` from a linked site's current
+state: PHP branch, Node major, server, HTTPS, domains, workers, the
+database and services its `.env` points at, and setup commands suggested
+from the project. A worker that looks like it carries a secret is left
+out unless you confirm. It never replaces a file without `--force`.
+
+In the panel, **Settings → Project file** shows whether the site matches
+its `mullion.yml`, lists the differences with an **Apply** button (the
+same plan, every command in full, and if the file or the machine changed
+since, the new plan instead of running), shows an invalid file's error
+with its line, or offers **Create mullion.yml** with a preview. Linking a
+folder that has a `mullion.yml` offers to review it; it is never applied
+on its own.
 
 ## Terminal
 
@@ -817,6 +896,8 @@ website has the full help text.
 | `mullion upgrade` | Upgrade to the latest release (`--check` only checks; exit code 10 = update available) |
 | `mullion link [name]` | Serve the current directory at `<name>.test` (`--secure`, `--php`, `--build`, `--dir`) |
 | `mullion unlink` / `links` / `rename [old] <new>` | Remove, list or rename sites |
+| `mullion up [--yes] [--dry-run] [--skip-setup] [--setup] [--name n]` | Set the project up as its `mullion.yml` says: prints the plan with every command in full, asks once, then applies it (see [The project file](#the-project-file-mullionyml)) |
+| `mullion init [--force]` | Write `mullion.yml` from the site linked to this folder |
 | `mullion secure` / `unsecure [name]` | HTTPS with a locally-trusted certificate / back to HTTP |
 | `mullion alias <site> add\|remove\|list [sub]` | Extra subdomains (`api.shop.test`), or `*` for all |
 | `mullion dns on\|off\|status` | Wildcard DNS for `*.<tld>` |

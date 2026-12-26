@@ -48,6 +48,28 @@ All notable changes to Mullion. Versions follow [semantic versioning](https://se
   the upgrade, because they now start with `--workers` and `--watch`;
   classic FrankenPHP and PHP-FPM sites are not restarted.
 
+- **`mullion.yml`: a project file teammates apply with `mullion up`.**
+  The file says which PHP, Node, server (PHP-FPM, FrankenPHP or Octane),
+  HTTPS, domains, database, Redis and Mail, workers and setup commands a
+  project needs. `mullion up` compares it with the machine, prints the
+  plan with every command in full, asks once, then installs and links in
+  order: runtimes, the site, the database (created if missing), the
+  services, `.env` from `.env.example` with this machine's values, the
+  setup commands, and only then the server, the dev server and the
+  workers, so a fresh clone without `vendor/` or `node_modules/` starts
+  cleanly. A second run does nothing; setup commands run once per list;
+  an installed MySQL of another version is kept; an existing `.env` is
+  never edited. Without a terminal it needs `--yes`.
+- **`mullion init`** writes the file from a linked site (secret-looking
+  workers are left out unless you confirm; never over an existing file
+  without `--force`).
+- **Settings → Project file** in the panel: in sync, the differences with
+  Apply (the plan with every command; a file or machine that changed
+  since shows the new plan instead of running), an invalid file's error
+  and line, or Create mullion.yml with a preview. Linking a folder with a
+  `mullion.yml` offers to review it, and the default server isn't
+  applied to a site whose file names one.
+
 ### Fixed
 
 - **Windows: upgrading from the panel failed with "The process cannot
