@@ -28,7 +28,6 @@ const (
 	MaxDomains  = 100
 	MaxCommand  = 4096 // bytes per command
 	maxNameLen  = 80   // worker names
-	maxDBName   = 64
 	maxBuildDir = 200
 )
 
