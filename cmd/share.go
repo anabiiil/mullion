@@ -94,6 +94,11 @@ var shareCmd = &cobra.Command{
 		if shareSite != "" {
 			args = []string{shareSite}
 		}
+		// `--password secret` (with a space) leaves "secret" as the site
+		// argument: say how to write it, without repeating the value.
+		if sharePassword == "-" && len(args) == 1 && shareSite == "" && a.State.FindSite(slugify(args[0])) == nil {
+			return errors.New("no such site; to give the password on the command line write --password=VALUE (with =), or use --password alone to be asked for it")
+		}
 		name, err := siteNameFromArgOrCwd(a, args)
 		if err != nil {
 			return err
