@@ -120,9 +120,15 @@
     list = next;
     listSig = sig;
     for (const v of before) {
-      if (live(v) && !shareOf(v.site) && !starting[v.site]) ended[v.site] = { url: v.url, expires: v.expires };
+      const now = shareOf(v.site);
+      if (live(v) && !now && !starting[v.site]) ended[v.site] = { url: v.url, expires: v.expires };
     }
-    for (const v of next) delete ended[v.site];
+    for (const v of next) {
+      delete ended[v.site];
+      // Listed once as the agent or a sweep removes it: keep the reason
+      // on the page until dismissed.
+      if (v.status === 'failed') failed[v.site] = 'The share stopped: ' + (v.error || 'no reason given');
+    }
     changed();
   }
 

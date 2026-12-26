@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -114,12 +115,16 @@ var (
 			if err := caddy.EnsureInstalled(context.Background(), a.Paths); err != nil {
 				return err
 			}
-			return a.Apply()
+			if err := a.Apply(); err != nil {
+				return err
+			}
+		} else if s.OnFranken() && !frankenphp.Running(a.Paths, s.Name) {
+			if err := a.Apply(); err != nil {
+				return err
+			}
 		}
-		if s.OnFranken() && !frankenphp.Running(a.Paths, s.Name) {
-			return a.Apply()
-		}
-		// The agent sweeps shares every minute (and wakes dev servers).
+		// The agent sweeps shares every minute; Apply starts it only
+		// when a site needs it.
 		return agent.Ensure(a.Paths)
 	}
 	shareEnsureCloudflared = func(ctx context.Context, a *App, progress func(string)) error {
@@ -280,13 +285,28 @@ func viewOf(st share.State, withPassword bool) ShareView {
 }
 
 // Shares lists every share (after sweeping the dead ones), without
-// passwords.
+// passwords. A share that failed is listed once more as the sweep
+// removes it, so whoever asks learns why it stopped.
 func (a *App) Shares() []ShareView {
+	failed := map[string]share.State{}
+	for _, st := range share.List(a.Paths) {
+		if st.Status == share.StatusFailed {
+			failed[st.Site] = st
+		}
+	}
 	share.Sweep(a.Paths)
 	out := []ShareView{}
+	listed := map[string]bool{}
 	for _, st := range share.List(a.Paths) {
 		out = append(out, viewOf(st, false))
+		listed[st.Site] = true
 	}
+	for site, st := range failed {
+		if !listed[site] {
+			out = append(out, viewOf(st, false))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Site < out[j].Site })
 	return out
 }
 

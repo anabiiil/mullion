@@ -90,6 +90,8 @@ var stopCmd = &cobra.Command{
 	Short: "Stop Caddy and all PHP FastCGI workers",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		a := mustApp()
+		// Public links end first, whatever fails below.
+		a.StopAllShares()
 		if err := caddy.Stop(a.Paths); err != nil {
 			return err
 		}
@@ -98,8 +100,6 @@ var stopCmd = &cobra.Command{
 		}
 		devserver.StopAll(a.Paths)
 		frankenphp.StopAll(a.Paths)
-		// Shares proxy to Caddy: they end with the stack.
-		a.StopAllShares()
 		agent.Stop(a.Paths)
 		// A whole-stack stop, same as MySQL above: this does NOT set the
 		// user's stopped flags, so a plain `mullion start` afterwards

@@ -484,3 +484,18 @@ func TestShareTimeStartsAfterTheDownload(t *testing.T) {
 		t.Fatalf("the share runs %s from the start of the call; the download's time was taken from it", got)
 	}
 }
+
+// A share that failed after it was up is reported once by Shares(),
+// though the sweep removes its file: the panel and `share list` can show
+// why it stopped.
+func TestSharesReportAFailureOnceBeforeSweepingIt(t *testing.T) {
+	a, _ := shareSandbox(t)
+	writeState(t, a, share.State{Site: "shop", PID: 999_999_0, Status: share.StatusFailed, Error: "cloudflared exited", Expires: time.Now().Add(time.Hour)})
+	list := a.Shares()
+	if len(list) != 1 || list[0].Status != share.StatusFailed || list[0].Error != "cloudflared exited" {
+		t.Fatalf("Shares() = %+v, want the failure once", list)
+	}
+	if list := a.Shares(); len(list) != 0 {
+		t.Fatalf("second Shares() = %+v, want it swept", list)
+	}
+}
