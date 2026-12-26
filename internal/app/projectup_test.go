@@ -896,3 +896,19 @@ func TestUpEndToEndRunsRealSetupCommands(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+// A file can't take the name of one of Mullion's own sites (mail.test is
+// the Mail inbox, phpmyadmin.test the admin tool…).
+func TestUpRefusesMullionsOwnSiteNames(t *testing.T) {
+	b := newUpBox(t)
+	for _, name := range []string{"mail", "redis", "phpmyadmin", "adminer", "pgadmin", "mongo"} {
+		dir := filepath.Join(t.TempDir(), "app")
+		writeFiles(t, dir, map[string]string{"index.php": "", "mullion.yml": "version: 1\nname: " + name + "\n"})
+		if _, err := b.a.PlanUp(dir, UpOptions{}); err == nil || !strings.Contains(err.Error(), "Mullion's own") {
+			t.Errorf("%s: %v", name, err)
+		}
+		if _, err := b.a.PlanUp(dir, UpOptions{Name: "mine"}); err != nil {
+			t.Errorf("%s with --name: %v", name, err)
+		}
+	}
+}

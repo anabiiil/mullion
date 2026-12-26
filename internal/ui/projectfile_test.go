@@ -195,3 +195,27 @@ func TestLinkSaysTheFolderHasAProjectFile(t *testing.T) {
 		t.Error("linking ran a command from the file")
 	}
 }
+
+// Apply installs runtimes and engines: it waits for no other install, it
+// refuses while one runs (as the panel's install jobs do).
+func TestProjectFileApplyRefusesDuringAnInstall(t *testing.T) {
+	dir, srv, runs := projectFileSandbox(t)
+	if err := os.WriteFile(filepath.Join(dir, "mullion.yml"), []byte("version: 1\nsetup:\n  - echo hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var plan app.UpPlan
+	postJSON(t, srv, "/api/project/file/plan", map[string]string{"site": "shop"}, &plan)
+	if !jobs.installMu.TryLock() {
+		t.Fatal("an install is running")
+	}
+	ok, msg := postJSON(t, srv, "/api/project/file/apply", map[string]string{"site": "shop", "hash": plan.Hash}, nil)
+	jobs.installMu.Unlock()
+	if ok || !strings.Contains(msg, "install") || len(*runs) != 0 {
+		t.Errorf("apply during an install: %v %s", ok, msg)
+	}
+	// The site's package lock was given back.
+	if !claimPackageOp("shop") {
+		t.Error("the package lock was kept")
+	}
+	releasePackageOp("shop")
+}

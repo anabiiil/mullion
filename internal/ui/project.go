@@ -951,7 +951,14 @@ func registerProjectFile(api apiRegistrar) {
 		if !claimPackageOp(in.Site) {
 			return nil, fmt.Errorf("a package operation is still running for %s — wait for it to finish", in.Site)
 		}
+		// It installs runtimes, engines and services: one install at a
+		// time, like the panel's other install jobs.
+		if !jobs.installMu.TryLock() {
+			releasePackageOp(in.Site)
+			return nil, errors.New("another install is already in progress — wait for it to finish and try again")
+		}
 		id := startCancellable(func(ctx context.Context, setStatus func(string), appendLog func([]byte)) (any, error) {
+			defer jobs.installMu.Unlock()
 			defer releasePackageOp(in.Site)
 			setStatus("Applying " + p.File + "…")
 			return nil, projectUpRun(ctx, a, p, outputWriter(appendLog), setStatus)

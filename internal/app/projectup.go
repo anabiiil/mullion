@@ -33,6 +33,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"pm/internal/adminer"
 	"pm/internal/caddy"
 	"pm/internal/config"
 	"pm/internal/devserver"
@@ -45,6 +46,7 @@ import (
 	"pm/internal/postgres"
 	"pm/internal/projectfile"
 	"pm/internal/redis"
+	"pm/internal/redisadmin"
 	"pm/internal/workers"
 )
 
@@ -337,6 +339,10 @@ var upServices = map[string]*upService{
 	},
 }
 
+// mullionSiteNames are the names of Mullion's own sites (the Mail inbox
+// and the admin tools): a project file can't link a project under one.
+var mullionSiteNames = []string{mailpit.SiteName, redisadmin.SiteName, adminer.SiteName, mongoExpressSite, phpMyAdminSite, "pgadmin"}
+
 func containsFold(list []string, s string) bool {
 	for _, x := range list {
 		if strings.EqualFold(x, s) {
@@ -607,6 +613,9 @@ func (a *App) PlanUp(dir string, opt UpOptions) (*UpPlan, error) {
 	} else {
 		if other := a.State.FindSite(want); other != nil {
 			return nil, fmt.Errorf("the name %s belongs to another folder (%s) — choose another name with --name", want, other.Path)
+		}
+		if containsFold(mullionSiteNames, want) {
+			return nil, fmt.Errorf("%s.%s is one of Mullion's own sites — choose another name with --name", want, a.State.Config.TLD)
 		}
 		p.Site, w.newSite = want, true
 		w.kind = f.Type
