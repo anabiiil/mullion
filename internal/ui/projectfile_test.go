@@ -52,7 +52,15 @@ type fileStatus struct {
 }
 
 func TestProjectFileStatus(t *testing.T) {
-	dir, srv, _ := projectFileSandbox(t)
+	dir, srv, runs := projectFileSandbox(t)
+	defer func() {
+		if len(*runs) != 0 {
+			t.Error("showing the card ran the file")
+		}
+		if _, err := os.Stat(filepath.Join(dir, "vendor")); err == nil {
+			t.Error("showing the card ran a setup command")
+		}
+	}()
 	var st fileStatus
 	if ok, msg := postJSON(t, srv, "/api/project/file/status", map[string]string{"site": "shop"}, &st); !ok || st.Exists {
 		t.Fatalf("no file: %v %s %+v", ok, msg, st)
@@ -62,7 +70,7 @@ func TestProjectFileStatus(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	writeFile("version: 1\nphp: \"8.4\"\nsetup:\n  - composer install\n")
+	writeFile("version: 1\nphp: \"8.4\"\nsetup:\n  - mkdir vendor\n")
 	st = fileStatus{}
 	postJSON(t, srv, "/api/project/file/status", map[string]string{"site": "shop"}, &st)
 	if !st.Exists || st.InSync || st.Plan == nil || len(st.Plan.Commands) != 1 || st.Plan.Hash == "" {
