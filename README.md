@@ -606,9 +606,12 @@ starts before the setup commands are done.
   have no time limit; Ctrl+C (or Stop in the panel) ends them and what
   they started.
 - A step that fails stops the run; running `up` again continues and
-  finishes what the stopped run left (Apply, the server, the dev
-  server). After starting FrankenPHP, Octane or the dev server, `up`
-  checks that it really runs and shows its log when it doesn't.
+  finishes what the stopped run left (only what that run did). After
+  starting FrankenPHP, Octane, the dev server or workers, `up` checks
+  that they really run and shows the log when they don't.
+- While `up` runs, opening the site shows a "being set up" page instead
+  of starting its dev server, and upgrading Mullion, updating or
+  removing PHP and Node, and unlinking or renaming the site wait for it.
 
 **`mullion init`** writes `mullion.yml` from a linked site's current
 state: PHP branch, Node major, server, HTTPS, domains, workers, the

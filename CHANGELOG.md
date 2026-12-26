@@ -76,7 +76,9 @@ All notable changes to Mullion. Versions follow [semantic versioning](https://se
   commands run; setup commands have no time limit (Ctrl+C or Stop ends
   them); a run that stops is finished by the next; a server that didn't
   start fails the run with its log. Workers you added by hand are never
-  changed by `up`.
+  changed by `up`. While `up` sets a site up, opening it shows a "being
+  set up" page instead of starting its dev server, and upgrades, PHP and
+  Node removals and updates, unlink and rename wait for it.
 - Starting or installing a database, Redis or Mail no longer overwrites
   settings saved meanwhile by the panel or another command (the state is
   read again after the slow step). Listing MySQL databases gives up
