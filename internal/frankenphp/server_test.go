@@ -392,3 +392,15 @@ func TestStopSparesForeignProcess(t *testing.T) {
 		t.Error("pid file not removed")
 	}
 }
+
+// A site that is not in worker mode must not be restarted by an upgrade,
+// so what Mullion records for it never changes: this is the hash the
+// code computed before Octane's worker count and watcher existed.
+func TestConfigHashClassicIsStable(t *testing.T) {
+	c := SiteConf{Name: "blog", Root: "/srv/blog/public", Port: 44001, Secure: true}
+	const bin = "/home/u/.mullion/frankenphp/v1.14.0/frankenphp"
+	const want = "fe72d6d6a3d6cf4c7cc3b62b895edca72572f6857460a86c2c06a95da443f4bf"
+	if got := configHash(Caddyfile(c), false, bin); got != want {
+		t.Errorf("classic hash = %s, want %s", got, want)
+	}
+}
