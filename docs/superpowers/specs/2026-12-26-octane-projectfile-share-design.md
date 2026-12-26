@@ -96,9 +96,10 @@ Rules:
 - **Never fights the machine.** Mullion runs one MySQL version for all projects: when another version is installed, `up` keeps it and says so. It never switches engines, uninstalls or drops anything.
 - **Name collision.** When the name belongs to another folder, `up` stops and suggests `--name`.
 - **Paths.** `build_dir` must stay inside the project (no absolute path, `..`, or symlink out).
-- **Workers.** Workers that came from the file are marked. `up` updates those and removes marked ones that left the file. Workers the user added by hand are never touched.
+- **Workers.** Workers that came from the file are marked. `up` updates those and removes marked ones that left the file. Workers the user added by hand are never touched; when one runs the same command as a file worker, the file's is not added (a note says so).
+- **Everything shown.** The plan names what a setting replaces, an existing database the project will use, the non-secret values of a new `.env`, and what the dev server runs (`<pm> install` when node_modules is missing, `<pm> run dev` and the script's text); these enter the hash. A running dev server is paused for the setup commands. Setup commands started by `up` have no time limit (Ctrl+C and Stop end them with their children).
 - **What was approved is what runs.** The panel's Apply sends back the hash of the plan the user saw; if the file or the machine changed since, it shows the new plan instead of running. The terminal applies the plan it printed, not a re-read file.
-- A step that fails stops the run with a clear message; running `up` again continues.
+- A step that fails stops the run with a clear message; running `up` again continues. A site `up` linked or changed carries an "unfinished" mark until the end, so the next run finishes it (Apply, HTTPS trust, default server, dev server). A server or dev server that doesn't come up fails the run with its log.
 
 ### `mullion init [--force]`
 

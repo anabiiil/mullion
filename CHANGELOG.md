@@ -69,6 +69,18 @@ All notable changes to Mullion. Versions follow [semantic versioning](https://se
   and line, or Create mullion.yml with a preview. Linking a folder with a
   `mullion.yml` offers to review it, and the default server isn't
   applied to a site whose file names one.
+- **`up` shows everything it touches.** The plan names the settings it
+  replaces, an existing database the project will use, the values the
+  new `.env` gets (passwords hidden) and what the dev server runs from
+  `package.json`. A running dev server is paused while the setup
+  commands run; setup commands have no time limit (Ctrl+C or Stop ends
+  them); a run that stops is finished by the next; a server that didn't
+  start fails the run with its log. Workers you added by hand are never
+  changed by `up`.
+- Starting or installing a database, Redis or Mail no longer overwrites
+  settings saved meanwhile by the panel or another command (the state is
+  read again after the slow step). Listing MySQL databases gives up
+  after 10 seconds instead of hanging.
 
 ### Fixed
 
