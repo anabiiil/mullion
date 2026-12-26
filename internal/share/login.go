@@ -102,12 +102,21 @@ func (g *Gate) clientKey(r *http.Request) string {
 	return ip.String()
 }
 
-// handleLogin serves the form (GET) and checks a password (POST).
+// handleLogin serves the form (GET, HEAD) and checks a password (POST).
+// No other method is answered, and no body is read except a POST's,
+// capped before anything parses it.
 func (g *Gate) handleLogin(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead:
 		g.loginForm(w, r, http.StatusOK, "")
 		return
+	case http.MethodPost:
+	default:
+		w.Header().Set("Allow", "GET, HEAD, POST")
+		writePlain(w, http.StatusMethodNotAllowed, "Method not allowed.")
+		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
 	pub := g.publicHost()
 	if pub == "" {
 		writePlain(w, http.StatusServiceUnavailable, "The share is starting. Try again in a moment.")
@@ -117,7 +126,10 @@ func (g *Gate) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writePlain(w, http.StatusForbidden, "This form can only be sent from its own page.")
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
+	if ct, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";"); !strings.EqualFold(strings.TrimSpace(ct), "application/x-www-form-urlencoded") {
+		writePlain(w, http.StatusUnsupportedMediaType, "Bad request.")
+		return
+	}
 	if err := r.ParseForm(); err != nil {
 		writePlain(w, http.StatusBadRequest, "Bad request.")
 		return
@@ -132,7 +144,6 @@ func (g *Gate) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 	if !g.checkPassword(r.PostForm.Get("password")) {
-		g.limit.fail(key, now)
 		if g.failDelay > 0 {
 			time.Sleep(g.failDelay)
 		}
@@ -140,9 +151,14 @@ func (g *Gate) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g.limit.succeed(key)
+	// A lifetime rather than a session cookie: a site's service worker
+	// outlives the browser session and would otherwise keep serving its
+	// cached shell (login page included) to a visitor without the
+	// cookie. The share's own end is enforced on every request anyway.
 	http.SetCookie(w, &http.Cookie{
 		Name:     cookieName,
 		Value:    g.newCookieValue(),
+		MaxAge:   int(MaxDuration.Seconds()),
 		Path:     "/",
 		HttpOnly: true,
 		Secure:   true,
@@ -155,7 +171,9 @@ func (g *Gate) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 // sameOrigin refuses cross-site posts: a browser says where a form came
 // from in Sec-Fetch-Site and Origin. A client that sends neither (curl)
-// is no CSRF risk.
+// is no CSRF risk. "Origin: null" (an opaque origin: a sandboxed frame,
+// a data: URL) is refused; the login page's Referrer-Policy is
+// same-origin so that its own form never sends null.
 func sameOrigin(r *http.Request, public string) bool {
 	if s := r.Header.Get("Sec-Fetch-Site"); s != "" && s != "same-origin" && s != "none" {
 		return false
@@ -219,7 +237,13 @@ func (g *Gate) loginForm(w http.ResponseWriter, r *http.Request, code int, msg s
 	}
 	next := r.RequestURI
 	if r.URL.Path == loginPath {
-		next = safeNext(r.FormValue("next"))
+		// Never r.FormValue: on a GET with a multipart body that would
+		// read and spool the body.
+		if r.Method == http.MethodPost {
+			next = r.PostForm.Get("next")
+		} else {
+			next = r.URL.Query().Get("next")
+		}
 	}
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
@@ -228,7 +252,9 @@ func (g *Gate) loginForm(w http.ResponseWriter, r *http.Request, code int, msg s
 	h.Set("X-Robots-Tag", "noindex, nofollow")
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Referrer-Policy", "no-referrer")
+	// Not no-referrer: under it a browser posts the form with
+	// "Origin: null", which sameOrigin must refuse.
+	h.Set("Referrer-Policy", "same-origin")
 	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 	w.WriteHeader(code)
 	if r.Method == http.MethodHead {
@@ -240,13 +266,17 @@ func (g *Gate) loginForm(w http.ResponseWriter, r *http.Request, code int, msg s
 // Guessing limits: per client, maxFailures wrong passwords within
 // failWindow lock that client out for lockFor; across all clients, more
 // than globalMax failures in a minute stop every login until the minute
-// is over (rotating addresses doesn't help); and at most maxInflight
-// attempts wait at once, so the delay can't pile up goroutines.
+// is over (rotating addresses doesn't help; visitors who already have
+// the cookie keep working). Each attempt is counted as a failure when it
+// starts, before the password check and its delay, and refunded if it
+// succeeds, so a burst gets no more guesses than a patient attacker. At
+// most maxInflight attempts wait at once, so the delay can't pile up
+// goroutines.
 const (
 	maxFailures = 5
 	failWindow  = 15 * time.Minute
 	lockFor     = 15 * time.Minute
-	globalMax   = 30
+	globalMax   = 60
 	maxKeys     = 4096
 	maxInflight = 16
 )
@@ -267,8 +297,9 @@ type limiter struct {
 
 func newLimiter() *limiter { return &limiter{clients: map[string]*bucket{}} }
 
-// begin admits one attempt, or refuses it while the client is locked
-// out, the global limit is reached or too many attempts are waiting.
+// begin admits one attempt, counting it as a failure up front, or
+// refuses it while the client is locked out, the global limit is
+// reached or too many attempts are waiting.
 func (l *limiter) begin(key string, now time.Time) (release func(), ok bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -278,8 +309,23 @@ func (l *limiter) begin(key string, now time.Time) (release func(), ok bool) {
 	if l.globalFails >= globalMax || l.inflight >= maxInflight {
 		return nil, false
 	}
-	if b := l.clients[key]; b != nil && now.Before(b.locked) {
+	b := l.bucket(key, now)
+	if now.Before(b.locked) {
 		return nil, false
+	}
+	if now.Sub(b.first) > failWindow {
+		b.failures, b.first = 0, now
+	}
+	if b.failures >= maxFailures {
+		b.locked = now.Add(lockFor)
+		b.failures, b.first = 0, now
+		return nil, false
+	}
+	b.failures++
+	l.globalFails++
+	if b.failures >= maxFailures {
+		b.locked = now.Add(lockFor) // this was the last allowed guess
+		b.failures, b.first = 0, now
 	}
 	l.inflight++
 	return func() {
@@ -289,36 +335,31 @@ func (l *limiter) begin(key string, now time.Time) (release func(), ok bool) {
 	}, true
 }
 
-func (l *limiter) fail(key string, now time.Time) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.globalFails++
-	b := l.clients[key]
-	if b == nil {
-		if len(l.clients) >= maxKeys {
-			l.prune(now)
-		}
-		if len(l.clients) >= maxKeys {
-			key = "overflow" // still counted, in one shared bucket
-			b = l.clients[key]
-		}
-		if b == nil {
-			b = &bucket{first: now}
-			l.clients[key] = b
+// bucket finds or makes key's bucket; past maxKeys clients share one.
+func (l *limiter) bucket(key string, now time.Time) *bucket {
+	if b := l.clients[key]; b != nil {
+		return b
+	}
+	if len(l.clients) >= maxKeys {
+		l.prune(now)
+	}
+	if len(l.clients) >= maxKeys {
+		key = "overflow"
+		if b := l.clients[key]; b != nil {
+			return b
 		}
 	}
-	if now.Sub(b.first) > failWindow {
-		b.failures, b.first = 0, now
-	}
-	b.failures++
-	if b.failures >= maxFailures {
-		b.locked = now.Add(lockFor)
-		b.failures, b.first = 0, now
-	}
+	b := &bucket{first: now}
+	l.clients[key] = b
+	return b
 }
 
+// succeed refunds the attempt begin counted and forgets the client.
 func (l *limiter) succeed(key string) {
 	l.mu.Lock()
+	if l.globalFails > 0 {
+		l.globalFails--
+	}
 	delete(l.clients, key)
 	l.mu.Unlock()
 }

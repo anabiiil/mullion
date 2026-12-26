@@ -2,6 +2,8 @@ package share
 
 import (
 	"bufio"
+	"html"
+	"regexp"
 	"bytes"
 	"compress/gzip"
 	"fmt"
@@ -104,13 +106,62 @@ func loginReq(pw, next string) *http.Request {
 	r := httptest.NewRequest("POST", loginPath, strings.NewReader(form.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	r.Header.Set("Origin", "https://"+testPublic)
+	r.Header.Set("Sec-Fetch-Site", "same-origin")
+	r.Header.Set("Sec-Fetch-Mode", "navigate")
+	r.Header.Set("Sec-Fetch-Dest", "document")
 	return r
 }
 
-// login returns the gate's cookie as a Cookie header value.
+var (
+	actionRe = regexp.MustCompile(`<form method="post" action="([^"]*)"`)
+	nextRe   = regexp.MustCompile(`name="next" value="([^"]*)"`)
+)
+
+// browserLogin does what a browser does: load a protected page, read the
+// form, and submit it with the Origin and Referer the Fetch standard
+// prescribes under the page's Referrer-Policy (a non-CORS POST from a
+// page with "no-referrer" carries "Origin: null" and no Referer).
+func browserLogin(t *testing.T, g *Gate, page, pw string) *httptest.ResponseRecorder {
+	t.Helper()
+	w := get(g, page, "")
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("GET %s: %d", page, w.Code)
+	}
+	am, nm := actionRe.FindStringSubmatch(w.Body.String()), nextRe.FindStringSubmatch(w.Body.String())
+	if am == nil || nm == nil {
+		t.Fatalf("no login form in %s", w.Body)
+	}
+	pageURL := "https://" + testPublic + page
+	origin, referer := "https://"+testPublic, pageURL
+	switch strings.TrimSpace(strings.ToLower(w.Header().Get("Referrer-Policy"))) {
+	case "no-referrer":
+		origin, referer = "null", ""
+	case "origin", "strict-origin", "origin-when-cross-origin":
+		referer = "https://" + testPublic + "/"
+	case "", "same-origin", "strict-origin-when-cross-origin", "no-referrer-when-downgrade", "unsafe-url":
+	default:
+		t.Fatalf("unmodelled Referrer-Policy %q", w.Header().Get("Referrer-Policy"))
+	}
+	form := url.Values{"password": {pw}, "next": {html.UnescapeString(nm[1])}}
+	r := httptest.NewRequest("POST", html.UnescapeString(am[1]), strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Origin", origin)
+	if referer != "" {
+		r.Header.Set("Referer", referer)
+	}
+	r.Header.Set("Sec-Fetch-Site", "same-origin")
+	r.Header.Set("Sec-Fetch-Mode", "navigate")
+	r.Header.Set("Sec-Fetch-User", "?1")
+	r.Header.Set("Sec-Fetch-Dest", "document")
+	r.Header.Set("Upgrade-Insecure-Requests", "1")
+	return serve(g, r)
+}
+
+// login returns the gate's cookie as a Cookie header value, logging in
+// the way a browser does.
 func login(t *testing.T, g *Gate) string {
 	t.Helper()
-	w := serve(g, loginReq(testPW, "/"))
+	w := browserLogin(t, g, "/", testPW)
 	if w.Code != http.StatusSeeOther {
 		t.Fatalf("login: %d %s", w.Code, w.Body)
 	}
@@ -198,6 +249,65 @@ func TestLoginPageGuardsEverything(t *testing.T) {
 	}
 }
 
+func TestLoginAsABrowser(t *testing.T) {
+	g := newTestGate(t, newUpstream(t, nil), nil)
+	w := browserLogin(t, g, "/orders?id=3", testPW)
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/orders?id=3" {
+		t.Fatalf("browser login: %d %q %s", w.Code, w.Header().Get("Location"), w.Body)
+	}
+	if rp := get(g, "/", "").Header().Get("Referrer-Policy"); rp == "" || strings.Contains(rp, "no-referrer") {
+		t.Fatalf("login page Referrer-Policy %q makes browsers post Origin: null", rp)
+	}
+	if w := browserLogin(t, g, "/", "wrong-password"); w.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong password: %d", w.Code)
+	}
+}
+
+func TestLoginPathReadsNoBodyExceptPOST(t *testing.T) {
+	g := newTestGate(t, newUpstream(t, nil), nil)
+	for _, m := range []string{"GET", "PUT", "DELETE", "PATCH", "OPTIONS"} {
+		body := &countingReader{}
+		r := httptest.NewRequest(m, loginPath+"?next=/x", body)
+		r.Header.Set("Content-Type", "multipart/form-data; boundary=zzz")
+		w := serve(g, r)
+		if body.n > 0 {
+			t.Errorf("%s %s read %d body bytes", m, loginPath, body.n)
+		}
+		want := http.StatusMethodNotAllowed
+		if m == "GET" {
+			want = http.StatusOK
+		}
+		if w.Code != want {
+			t.Errorf("%s: %d, want %d", m, w.Code, want)
+		}
+	}
+	// POST bodies are capped before parsing.
+	big := strings.NewReader("password=" + strings.Repeat("a", 64<<10))
+	r := httptest.NewRequest("POST", loginPath, big)
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Origin", "https://"+testPublic)
+	if w := serve(g, r); w.Code != http.StatusRequestEntityTooLarge && w.Code != http.StatusBadRequest {
+		t.Fatalf("oversized login: %d", w.Code)
+	}
+	r = httptest.NewRequest("POST", loginPath, strings.NewReader("--zzz\r\n"))
+	r.Header.Set("Content-Type", "multipart/form-data; boundary=zzz")
+	r.Header.Set("Origin", "https://"+testPublic)
+	if w := serve(g, r); w.Code == http.StatusSeeOther {
+		t.Fatal("multipart login accepted")
+	}
+}
+
+// countingReader is an endless body that counts what is read from it.
+type countingReader struct{ n int }
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 'x'
+	}
+	c.n += len(p)
+	return len(p), nil
+}
+
 func TestLoginSetsHardenedCookie(t *testing.T) {
 	g := newTestGate(t, newUpstream(t, nil), nil)
 	if w := serve(g, loginReq("wrong-password", "/")); w.Code != http.StatusUnauthorized {
@@ -214,6 +324,9 @@ func TestLoginSetsHardenedCookie(t *testing.T) {
 		if !strings.Contains(sc, want) {
 			t.Fatalf("cookie %q lacks %q", sc, want)
 		}
+	}
+	if c := w.Result().Cookies()[0]; c.MaxAge < int((MaxDuration - time.Minute).Seconds()) {
+		t.Fatalf("cookie lifetime %d s: a session cookie dies before a service worker does", c.MaxAge)
 	}
 	if strings.Contains(strings.ToLower(sc), "domain=") || !strings.HasPrefix(cookieName, "__Host-") {
 		t.Fatalf("cookie must be host-only (__Host-): %q", sc)
@@ -674,3 +787,166 @@ func TestUpstreamErrorsAreGeneric(t *testing.T) {
 }
 
 var _ = bytes.Equal
+
+// Attempts are counted before the slow part, so a burst gets no more
+// guesses than a patient attacker.
+func TestBurstsCannotExceedTheLimits(t *testing.T) {
+	g := newTestGate(t, newUpstream(t, nil), nil)
+	g.failDelay = 30 * time.Millisecond
+	burst := func(n int, ip func(i int) string) (tried int) {
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		for i := 0; i < n; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				r := loginReq("nope-nope", "/")
+				r.Header.Set("Cf-Connecting-Ip", ip(i))
+				if serve(g, r).Code == http.StatusUnauthorized {
+					mu.Lock()
+					tried++
+					mu.Unlock()
+				}
+			}(i)
+		}
+		wg.Wait()
+		return tried
+	}
+	if n := burst(40, func(int) string { return "198.51.100.7" }); n > maxFailures {
+		t.Fatalf("one address got %d guesses in a burst (limit %d)", n, maxFailures)
+	}
+	total := maxFailures
+	for round := 0; round < 4; round++ {
+		total += burst(40, func(i int) string { return fmt.Sprintf("203.0.%d.%d", round, i+1) })
+	}
+	if total > globalMax+2 {
+		t.Fatalf("%d guesses within a minute from rotating addresses (global limit %d)", total, globalMax)
+	}
+}
+
+func TestQueryAndOpenPathForwardedByteForByte(t *testing.T) {
+	var seen string
+	u := newUpstream(t, func(w http.ResponseWriter, r *http.Request) { seen = r.RequestURI })
+	g := newTestGate(t, u, func(o *Options) { o.Open = []string{"/hooks/*", "/wc-api/stripe/"} })
+	c := login(t, g)
+	for _, target := range []string{"/s?z=1&q=100%&a=1;b=2&c", "/p?x=%zz&y=a+b"} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RequestURI, r.URL = target, mustURL(target)
+		r.Header.Set("Cookie", c)
+		serve(g, r)
+		if seen != target {
+			t.Errorf("forwarded %q as %q", target, seen)
+		}
+	}
+	for _, target := range []string{"/hooks/a(b)'c!", "/hooks/x/", "/wc-api/stripe/", "/hooks/a;b?q=1;2"} {
+		r := httptest.NewRequest("POST", "/", nil)
+		r.RequestURI, r.URL = target, mustURL(target)
+		if w := serve(g, r); w.Code != http.StatusOK || seen != target {
+			t.Errorf("open %q: %d, forwarded as %q", target, w.Code, seen)
+		}
+	}
+}
+
+func mustURL(s string) *url.URL {
+	u, err := url.ParseRequestURI(s)
+	if err != nil {
+		panic(err)
+	}
+	return u
+}
+
+func TestSiteCannotTouchTheGateCookie(t *testing.T) {
+	u := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("Set-Cookie", cookieName+"=evil; Path=/; Secure")
+		w.Header().Add("Set-Cookie", " "+cookieName+" =evil2; Path=/")
+		w.Header().Add("Set-Cookie", "app=1; Path=/")
+		w.Header().Set("Clear-Site-Data", `"cache", "cookies", "storage"`)
+	})
+	g := newTestGate(t, u, nil)
+	w := get(g, "/logout", login(t, g))
+	sc := w.Header().Values("Set-Cookie")
+	if len(sc) != 1 || !strings.HasPrefix(sc[0], "app=1") {
+		t.Fatalf("Set-Cookie %q", sc)
+	}
+	if csd := w.Header().Get("Clear-Site-Data"); strings.Contains(csd, "cookies") || !strings.Contains(csd, "storage") {
+		t.Fatalf("Clear-Site-Data %q", csd)
+	}
+	u2 := newUpstream(t, func(w http.ResponseWriter, r *http.Request) { w.Header().Set("Clear-Site-Data", `"*"`) })
+	g2 := newTestGate(t, u2, nil)
+	if csd := get(g2, "/", login(t, g2)).Header().Get("Clear-Site-Data"); strings.Contains(csd, "*") || strings.Contains(csd, "cookies") {
+		t.Fatalf("Clear-Site-Data * became %q", csd)
+	}
+	// A spaced name still counts as the gate's cookie and isn't forwarded.
+	c := login(t, g)
+	r := httptest.NewRequest("GET", "/", nil)
+	r.Header.Set("Cookie", "a=1; "+strings.Replace(c, "=", " =", 1))
+	serve(g, r)
+	if ck := u.last(t).Header.Get("Cookie"); ck != "a=1" {
+		t.Fatalf("forwarded Cookie %q", ck)
+	}
+}
+
+func TestClosedWebSocketsAreForgotten(t *testing.T) {
+	u := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		conn, brw, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		brw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+		brw.Flush()
+		conn.Close()
+	})
+	g := newTestGate(t, u, nil)
+	c := login(t, g)
+	srv := httptest.NewServer(g)
+	defer srv.Close()
+	for i := 0; i < 20; i++ {
+		conn, err := net.Dial("tcp", strings.TrimPrefix(srv.URL, "http://"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(conn, "GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nCookie: %s\r\n\r\n", c)
+		io.Copy(io.Discard, conn)
+		conn.Close()
+	}
+	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		g.mu.Lock()
+		n := len(g.hijacked)
+		g.mu.Unlock()
+		if n == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d closed WebSockets still tracked", n)
+		}
+	}
+}
+
+func TestShareLengthCapped(t *testing.T) {
+	u := newUpstream(t, nil)
+	_, err := NewGate(Options{Site: "shop", SiteHost: "shop.test", Upstream: strings.TrimPrefix(u.URL, "http://"),
+		Password: testPW, Expires: time.Now().Add(MaxDuration + time.Hour)})
+	if err == nil {
+		t.Fatal("a share longer than MaxDuration was accepted")
+	}
+}
+
+func TestLogLinesCannotBeForged(t *testing.T) {
+	u := newUpstream(t, nil)
+	g := newTestGate(t, u, nil)
+	var lines []string
+	g.logf = func(f string, a ...any) { lines = append(lines, fmt.Sprintf(f, a...)) }
+	c := login(t, g)
+	u.Close()
+	r := httptest.NewRequest("GET", "/a%0a2026/12/26%20forged", nil)
+	r.Header.Set("Cookie", c)
+	serve(g, r)
+	for _, l := range lines {
+		if strings.Contains(l, "\n") {
+			t.Fatalf("log line with a newline: %q", l)
+		}
+	}
+	if len(lines) == 0 {
+		t.Fatal("nothing logged")
+	}
+}

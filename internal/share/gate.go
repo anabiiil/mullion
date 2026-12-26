@@ -107,6 +107,8 @@ func NewGate(o Options) (*Gate, error) {
 		return nil, errors.New("the password is too long")
 	case !o.Expires.After(time.Now()):
 		return nil, errors.New("share: the end time has passed")
+	case o.Expires.After(time.Now().Add(MaxDuration + time.Minute)):
+		return nil, fmt.Errorf("a share can run for at most %s", MaxDuration)
 	}
 	if err := checkLoopback(o.Upstream); err != nil {
 		return nil, err
@@ -168,7 +170,7 @@ func NewGate(o Options) (*Gate, error) {
 		ModifyResponse: g.modifyResponse,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			if !errors.Is(err, context.Canceled) {
-				g.logf("share: %s %s: %v", r.Method, r.URL.Path, err)
+				g.logf("share: %s %q: %q", r.Method, r.URL.Path, err.Error())
 			}
 			writePlain(w, http.StatusBadGateway, "The shared site is not responding.")
 		},
@@ -180,7 +182,7 @@ func NewGate(o Options) (*Gate, error) {
 type logWriter struct{ g *Gate }
 
 func (l logWriter) Write(p []byte) (int, error) {
-	l.g.logf("%s", strings.TrimRight(string(p), "\n"))
+	l.g.logf("%q", strings.TrimRight(string(p), "\n"))
 	return len(p), nil
 }
 
@@ -280,11 +282,13 @@ func (g *Gate) end() {
 		return
 	}
 	g.ended = true
-	conns := g.hijacked
-	g.hijacked = map[net.Conn]struct{}{}
+	conns := make([]net.Conn, 0, len(g.hijacked))
+	for c := range g.hijacked {
+		conns = append(conns, c)
+	}
 	g.mu.Unlock()
 	close(g.done)
-	for c := range conns {
+	for _, c := range conns {
 		c.Close()
 	}
 }
@@ -351,17 +355,35 @@ func (h *hijackTracker) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	tc := &trackedConn{Conn: c, g: h.g}
 	h.g.mu.Lock()
 	ended := h.g.ended
 	if !ended {
-		h.g.hijacked[c] = struct{}{}
+		h.g.hijacked[tc] = struct{}{}
 	}
 	h.g.mu.Unlock()
 	if ended {
 		c.Close()
 		return nil, nil, errors.New("share ended")
 	}
-	return c, brw, nil
+	return tc, brw, nil
+}
+
+// trackedConn forgets itself when closed, so a long share doesn't keep
+// every WebSocket it ever carried.
+type trackedConn struct {
+	net.Conn
+	g    *Gate
+	once sync.Once
+}
+
+func (c *trackedConn) Close() error {
+	c.once.Do(func() {
+		c.g.mu.Lock()
+		delete(c.g.hijacked, c)
+		c.g.mu.Unlock()
+	})
+	return c.Conn.Close()
 }
 
 // hopHeaders are removed from every forwarded request on top of what
@@ -382,12 +404,20 @@ func (g *Gate) rewriteRequest(pr *httputil.ProxyRequest) {
 	out.URL.Host = g.opts.Upstream
 	out.URL.User = nil
 	out.Host = g.opts.SiteHost
+	// Exactly as received: ReverseProxy would otherwise drop the parts
+	// of a query Go doesn't parse (";", a stray "%"). The gate decides
+	// nothing from the query.
+	out.URL.RawQuery = pr.In.URL.RawQuery
 	if p, ok := pr.In.Context().Value(forcedPathKey{}).(string); ok {
-		out.URL.Path, out.URL.RawPath = p, ""
+		// The matched string, byte for byte (RawPath too, or Go
+		// re-encodes characters such as "(" and "'"; a webhook signed
+		// over its URL would then fail).
+		out.URL.Path, out.URL.RawPath = p, p
 	}
 	for k := range out.Header {
-		lk := strings.ToLower(k)
-		if strings.HasPrefix(lk, "x-forwarded-") || strings.HasPrefix(lk, "cf-") {
+		lk := strings.ReplaceAll(strings.ToLower(k), "_", "-")
+		if strings.HasPrefix(lk, "x-forwarded-") || strings.HasPrefix(lk, "cf-") ||
+			lk == "x-real-ip" || lk == "x-original-url" || lk == "x-rewrite-url" {
 			delete(out.Header, k)
 		}
 	}
@@ -430,7 +460,7 @@ func stripGateCookie(h http.Header) {
 	for _, v := range vals {
 		for _, part := range strings.Split(v, ";") {
 			name, _, _ := strings.Cut(strings.TrimSpace(part), "=")
-			if strings.TrimSpace(part) == "" || name == cookieName {
+			if strings.TrimSpace(part) == "" || strings.TrimSpace(name) == cookieName {
 				continue
 			}
 			keep = append(keep, strings.TrimSpace(part))
@@ -457,7 +487,17 @@ func (g *Gate) modifyResponse(res *http.Response) error {
 	if sc := h.Values("Set-Cookie"); len(sc) > 0 {
 		h.Del("Set-Cookie")
 		for _, c := range sc {
+			name, _, _ := strings.Cut(c, "=")
+			if strings.TrimSpace(name) == cookieName {
+				continue // the site can't replace or clear the gate's cookie
+			}
 			h.Add("Set-Cookie", dropCookieDomain(c))
+		}
+	}
+	if csd := h.Values("Clear-Site-Data"); len(csd) > 0 {
+		h.Del("Clear-Site-Data")
+		if v := keepGateCookie(csd); v != "" {
+			h.Set("Clear-Site-Data", v)
 		}
 	}
 	pub := g.publicHost()
@@ -530,6 +570,27 @@ func dropCookieDomain(c string) string {
 		out = append(out, p)
 	}
 	return strings.Join(out, ";")
+}
+
+// keepGateCookie drops "cookies" from Clear-Site-Data (a site's logout
+// would otherwise log the visitor out of the share too) and spells "*"
+// out without it. The site's own cookies are normally expired by its
+// Set-Cookie headers as well.
+func keepGateCookie(vals []string) string {
+	var out []string
+	for _, v := range vals {
+		for _, d := range strings.Split(v, ",") {
+			d = strings.TrimSpace(d)
+			switch strings.Trim(d, `"`) {
+			case "cookies", "":
+			case "*":
+				out = append(out, `"cache"`, `"storage"`, `"executionContexts"`)
+			default:
+				out = append(out, d)
+			}
+		}
+	}
+	return strings.Join(out, ", ")
 }
 
 func weakenETag(h http.Header) {

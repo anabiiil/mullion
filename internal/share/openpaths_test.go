@@ -9,7 +9,7 @@ func TestParseOpenPathsRefusesUnsafePatterns(t *testing.T) {
 	for _, bad := range []string{
 		"", "*", "/*", "stripe/webhook", "/stripe/../admin", "/stripe//webhook",
 		`/stripe\webhook`, "/stripe/%2e%2e", "/a/*/b", "/a*", "/stripe/webhook?x=1",
-		"/stripe/webhook#x", "/stripe/./webhook", "/stripe/webhook/", "/a\x00b", "/a b",
+		"/stripe/webhook#x", "/stripe/./webhook", "/stripe/webhook//", "/a\x00b", "/a b", "/hooks/*/",
 		loginPath, loginPath + "/*", "/__mullion_share/*",
 	} {
 		if _, err := parseOpenPaths([]string{bad}); err == nil {
@@ -26,7 +26,7 @@ func TestParseOpenPathsRefusesUnsafePatterns(t *testing.T) {
 }
 
 func TestOpenPathMatching(t *testing.T) {
-	open, err := parseOpenPaths([]string{"/stripe/webhook", "/hooks/*"})
+	open, err := parseOpenPaths([]string{"/stripe/webhook", "/hooks/*", "/wc/stripe/"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +41,12 @@ func TestOpenPathMatching(t *testing.T) {
 		{"/hooks", ""},       // the prefix itself is not under it
 		{"/hooksevil/x", ""}, // segment boundary
 		{"/stripe/webhooks", ""},
-		{"/stripe/webhook/", ""},
+		{"/stripe/webhook/", ""}, // exact: the slash is part of the path
+		{"/hooks/x/", "/hooks/x/"},
+		{"/hooks/", ""},
+		{"/wc/stripe/", "/wc/stripe/"},
+		{"/wc/stripe", ""},
+		{"/hooks/x//", ""},
 		{"/stripe/webhook/../../admin", ""},
 		{"/hooks/../admin", ""},
 		{"/stripe%2fwebhook", ""},

@@ -18,7 +18,8 @@ type openPaths []openPath
 // parseOpenPaths validates the paths that skip the password (webhooks).
 // Only plain, already clean absolute paths are accepted: no "..", "//",
 // ".", backslash, percent-encoding, query, fragment, space or control
-// character, and "/*" (everything) is refused, as is anything under the
+// character (one trailing slash is allowed and matched exactly), and
+// "/*" (everything) is refused, as is anything under the
 // gate's own reserved prefix.
 func parseOpenPaths(list []string) (openPaths, error) {
 	var out openPaths
@@ -31,7 +32,7 @@ func parseOpenPaths(list []string) (openPaths, error) {
 		if o.path == "" || o.path == "/" {
 			return nil, fmt.Errorf("open path %q would open the whole site; name exact paths or /prefix/*", raw)
 		}
-		if !plainPath(o.path) || path.Clean(o.path) != o.path {
+		if !plainPath(o.path) || !cleanPath(o.path) || o.prefix && strings.HasSuffix(o.path, "/") {
 			return nil, fmt.Errorf("open path %q is not a plain path: use an exact path such as /stripe/webhook, or /prefix/*", raw)
 		}
 		if o.path == reservedPrefix || strings.HasPrefix(o.path, reservedPrefix+"/") {
@@ -40,6 +41,14 @@ func parseOpenPaths(list []string) (openPaths, error) {
 		out = append(out, o)
 	}
 	return out, nil
+}
+
+// cleanPath reports whether p is already clean, allowing one trailing
+// slash (some webhooks end in one: /wc-api/stripe/), which is then part
+// of the path and matched exactly.
+func cleanPath(p string) bool {
+	core := strings.TrimSuffix(p, "/")
+	return core != "" && path.Clean(core) == core
 }
 
 // plainPath reports whether p is an absolute path of safe characters
@@ -72,7 +81,7 @@ func (o openPaths) match(requestURI string) string {
 		return ""
 	}
 	p, _, _ := strings.Cut(requestURI, "?")
-	if !plainPath(p) || path.Clean(p) != p {
+	if !plainPath(p) || !cleanPath(p) {
 		return ""
 	}
 	for _, e := range o {
