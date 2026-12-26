@@ -467,3 +467,20 @@ func TestServeShareChecksItsPayload(t *testing.T) {
 		}
 	}
 }
+
+// The share's time starts once cloudflared is there: a first share that
+// spends a minute downloading it still gets its whole duration.
+func TestShareTimeStartsAfterTheDownload(t *testing.T) {
+	a, f := shareSandbox(t)
+	shareEnsureCloudflared = func(context.Context, *App, func(string)) error { time.Sleep(300 * time.Millisecond); return nil }
+	f.act = func(f *fakeShares, pid int) {
+		writeState(f.t, f.a, share.State{Site: "shop", URL: "https://x-y.trycloudflare.com", PID: pid, GatePort: f.gatePort, Status: share.StatusReady, Expires: f.payload.Expires})
+	}
+	before := time.Now()
+	if _, err := a.StartShare(context.Background(), ShareInput{Site: "shop", Duration: time.Hour}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.payload.Expires.Sub(before); got < time.Hour+250*time.Millisecond {
+		t.Fatalf("the share runs %s from the start of the call; the download's time was taken from it", got)
+	}
+}

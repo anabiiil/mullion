@@ -383,8 +383,7 @@ func (a *App) StartShare(ctx context.Context, in ShareInput) (ShareView, error) 
 		_ = share.Stop(a.Paths, s.Name) // a failed one's leftovers
 	}
 
-	expires := time.Now().Add(in.Duration).Round(0)
-	opts := a.shareOptions(s, password, open, expires)
+	opts := a.shareOptions(s, password, open, time.Now().Add(in.Duration))
 	// The gate's own checks (password, open paths, the local CA for an
 	// HTTPS site), here so a mistake is reported instead of a child that
 	// dies before writing any state.
@@ -404,6 +403,8 @@ func (a *App) StartShare(ctx context.Context, in ShareInput) (ShareView, error) 
 		return ShareView{}, err
 	}
 
+	// The time starts now, after a first share's download.
+	expires := time.Now().Add(in.Duration).Round(0)
 	payload, err := json.Marshal(sharePayload{Site: s.Name, Password: password, Open: open, Expires: expires})
 	if err != nil {
 		return ShareView{}, err
