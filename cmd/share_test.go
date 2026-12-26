@@ -43,4 +43,6 @@ func TestLeftOf(t *testing.T) {
 	}
 }
 
-func timeIn(mins int) time.Time { return time.Now().Add(time.Duration(mins)*time.Minute + 10*time.Second) }
+func timeIn(mins int) time.Time {
+	return time.Now().Add(time.Duration(mins)*time.Minute + 10*time.Second)
+}
