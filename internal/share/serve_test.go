@@ -222,7 +222,7 @@ func TestServeWholeLife(t *testing.T) {
 	}
 
 	r := readRecord(t, rec)
-	if r.PID != st.TunnelPID || !isTunnelName(processName(st.TunnelPID)) {
+	if r.PID != st.TunnelPID || !tunnelAlive(paths, st.TunnelPID) {
 		t.Fatalf("recorded tunnel pid %d, cloudflared ran as %d (%q)", st.TunnelPID, r.PID, processName(st.TunnelPID))
 	}
 	args := strings.Join(r.Args, " ")
@@ -379,7 +379,7 @@ func TestHardKilledGateTakesItsTunnel(t *testing.T) {
 	}
 	defer cmd.Process.Kill()
 	st := waitState(t, paths, "shop", func(s State) bool { return s.Status == StatusReady })
-	if st.PID != cmd.Process.Pid || !tunnelAlive(st.TunnelPID) {
+	if st.PID != cmd.Process.Pid || !tunnelAlive(paths, st.TunnelPID) {
 		t.Fatalf("state %+v", st)
 	}
 	cmd.Process.Signal(syscall.SIGKILL)
@@ -405,7 +405,7 @@ func TestSweepKillsOrphanTunnel(t *testing.T) {
 	}
 	defer orphan.Process.Kill()
 	go orphan.Wait()
-	for deadline := time.Now().Add(3 * time.Second); !isTunnelName(processName(orphan.Process.Pid)) && time.Now().Before(deadline); {
+	for deadline := time.Now().Add(3 * time.Second); !tunnelAlive(paths, orphan.Process.Pid) && time.Now().Before(deadline); {
 		time.Sleep(20 * time.Millisecond)
 	}
 	save(paths, State{Site: "shop", PID: 999999, TunnelPID: orphan.Process.Pid, Expires: time.Now().Add(time.Hour)})

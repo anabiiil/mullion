@@ -69,9 +69,9 @@ type Gate struct {
 	limit      *limiter
 	siteOrigin string // "https://shop.test"
 
-	now        func() time.Time
-	failDelay  time.Duration // pause before answering a wrong password
-	logf       func(format string, args ...any)
+	now       func() time.Time
+	failDelay time.Duration // pause before answering a wrong password
+	logf      func(format string, args ...any)
 
 	mu       sync.Mutex
 	public   string // public host, "" until SetPublicURL

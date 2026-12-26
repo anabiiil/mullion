@@ -7,6 +7,8 @@ import (
 	"encoding/csv"
 	"fmt"
 	"strconv"
+	"syscall"
+	"unsafe"
 
 	"pm/internal/proc"
 )
@@ -16,8 +18,21 @@ func processAlive(pid int) bool {
 	return err == nil && proc.TasklistHasPID(out, pid)
 }
 
-// processName is the image name of pid ("cloudflared.exe"), or "".
+var queryFullProcessImageName = syscall.NewLazyDLL("kernel32.dll").NewProc("QueryFullProcessImageNameW")
+
+// processName is the full executable path of pid, or its image name
+// ("cloudflared.exe") when the path can't be read, or "".
 func processName(pid int) string {
+	const processQueryLimitedInformation = 0x1000
+	if h, err := syscall.OpenProcess(processQueryLimitedInformation, false, uint32(pid)); err == nil {
+		buf := make([]uint16, 1024)
+		size := uint32(len(buf))
+		r, _, _ := queryFullProcessImageName.Call(uintptr(h), 0, uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size)))
+		syscall.CloseHandle(h)
+		if r != 0 {
+			return syscall.UTF16ToString(buf[:size])
+		}
+	}
 	out, err := proc.Quiet("tasklist", "/FI", fmt.Sprintf("PID eq %d", pid), "/FO", "CSV", "/NH").Output()
 	if err != nil {
 		return ""

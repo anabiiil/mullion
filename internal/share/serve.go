@@ -67,7 +67,7 @@ func Serve(ctx context.Context, paths pmdir.Paths, o Options) (err error) {
 		if st.PID != os.Getpid() && shareAlive(st) || st.PID == os.Getpid() && st.Status != StatusFailed {
 			return fmt.Errorf("%s is already shared", o.Site)
 		}
-		if tunnelAlive(st.TunnelPID) {
+		if tunnelAlive(paths, st.TunnelPID) {
 			killTunnelFn(st.TunnelPID)
 		}
 	}

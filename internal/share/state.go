@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -188,8 +189,31 @@ func shareAlive(st State) bool {
 	return true
 }
 
-// tunnelAlive is gateAlive for cloudflared.
-func tunnelAlive(pid int) bool { return pid > 0 && aliveFn(pid) && isTunnelName(nameFn(pid)) }
+// tunnelAlive reports whether pid is alive and is Mullion's own
+// cloudflared, compared by full executable path: a recycled pid may
+// belong to the user's own cloudflared.
+func tunnelAlive(paths pmdir.Paths, pid int) bool {
+	return pid > 0 && aliveFn(pid) && samePath(nameFn(pid), cloudflaredPath(paths, runtime.GOOS))
+}
+
+// samePath compares two executable paths after resolving symlinks
+// (/var → /private/var on macOS), case-insensitively on Windows.
+func samePath(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	norm := func(p string) string {
+		if r, err := filepath.EvalSymlinks(p); err == nil {
+			p = r
+		}
+		return filepath.Clean(p)
+	}
+	a, b = norm(a), norm(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
 
 // baseName is a process name without its folder and ".exe", lowercased.
 func baseName(name string) string {
@@ -215,7 +239,6 @@ func isGateName(name string) bool {
 	return b != "" && (strings.Contains(b, "mullion") || b == ownExe)
 }
 
-func isTunnelName(name string) bool { return strings.Contains(baseName(name), "cloudflared") }
 
 // Stop ends a share: it removes the state file (the gate notices within
 // a second, closes its tunnel and exits), waits for the gate, and kills
@@ -233,17 +256,24 @@ func Stop(paths pmdir.Paths, site string) error {
 		_ = os.Remove(statePath(paths, site)) // unreadable: nothing to ask
 		return nil
 	}
+	// Decided before the file goes: after a reboot the pid may belong
+	// to another Mullion process (the agent), which has no gate port.
+	alive := shareAlive(st)
 	if err := os.Remove(statePath(paths, site)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	end(st, stopWait)
+	if alive {
+		end(paths, st, stopWait)
+	} else if tunnelAlive(paths, st.TunnelPID) {
+		killTunnelFn(st.TunnelPID)
+	}
 	return nil
 }
 
 // end waits up to wait for the share's gate to exit, then kills it and
 // its tunnel if still there. A gate in this very process (Stop called
 // from inside it) is never waited for or killed: it ends itself.
-func end(st State, wait time.Duration) {
+func end(paths pmdir.Paths, st State, wait time.Duration) {
 	if st.PID == os.Getpid() {
 		return
 	}
@@ -253,7 +283,7 @@ func end(st State, wait time.Duration) {
 	if gateAlive(st.PID) {
 		killGateFn(st.PID)
 	}
-	if tunnelAlive(st.TunnelPID) {
+	if tunnelAlive(paths, st.TunnelPID) {
 		killTunnelFn(st.TunnelPID)
 	}
 }
@@ -295,16 +325,27 @@ func Sweep(paths pmdir.Paths) []string {
 	for _, st := range List(paths) {
 		switch {
 		case !shareAlive(st):
-			if tunnelAlive(st.TunnelPID) {
+			if tunnelAlive(paths, st.TunnelPID) {
 				killTunnelFn(st.TunnelPID)
 			}
 		case now.After(st.Expires.Add(sweepGrace)):
-			end(st, 0)
+			end(paths, st, 0)
 		default:
 			continue
 		}
 		removeIfOwned(paths, st.Site, st.PID)
 		swept = append(swept, st.Site)
+	}
+	// Temp files of a save that was killed half way may hold a password.
+	if entries, err := os.ReadDir(paths.SharesDir()); err == nil {
+		for _, e := range entries {
+			if !strings.HasPrefix(e.Name(), ".") || !strings.HasSuffix(e.Name(), ".tmp") {
+				continue
+			}
+			if fi, err := e.Info(); err == nil && now.Sub(fi.ModTime()) > time.Minute {
+				_ = os.Remove(filepath.Join(paths.SharesDir(), e.Name()))
+			}
+		}
 	}
 	return swept
 }

@@ -88,14 +88,15 @@ func TestNameMatchers(t *testing.T) {
 			t.Errorf("%q should not be a gate", n)
 		}
 	}
-	for _, n := range []string{"/Users/x/.mullion/cloudflared/cloudflared", "cloudflared.exe"} {
-		if !isTunnelName(n) {
-			t.Errorf("%q should be cloudflared", n)
-		}
+	paths := testPaths(t)
+	os.MkdirAll(paths.CloudflaredDir(), 0o755)
+	os.WriteFile(cloudflaredPath(paths, runtime.GOOS), []byte("x"), 0o755)
+	if !samePath(cloudflaredPath(paths, runtime.GOOS), filepath.Join(paths.CloudflaredDir(), ".", filepath.Base(cloudflaredPath(paths, runtime.GOOS)))) {
+		t.Error("samePath: same file, different spelling")
 	}
-	for _, n := range []string{"", "mullion", "/bin/sh", "/tmp/cloudflared-dir/sh"} {
-		if isTunnelName(n) {
-			t.Errorf("%q should not be cloudflared", n)
+	for _, n := range []string{"", "/opt/homebrew/bin/cloudflared", "cloudflared"} {
+		if samePath(n, cloudflaredPath(paths, runtime.GOOS)) {
+			t.Errorf("%q taken for Mullion's cloudflared", n)
 		}
 	}
 }
@@ -141,17 +142,20 @@ func fakeProcs(t *testing.T, procs map[int]string) func() {
 
 func TestSweepAndStopCheckNamesBeforeKilling(t *testing.T) {
 	paths := testPaths(t)
+	cf := cloudflaredPath(paths, runtime.GOOS)
 	procs := map[int]string{
-		100: "/opt/homebrew/bin/mullion", 101: "/x/.mullion/cloudflared/cloudflared", // live share
+		100: "/opt/homebrew/bin/mullion", 101: cf, // live share
 		200: "/usr/bin/vim", 201: "/usr/bin/ssh", // pids recycled by other programs
-		301: "/x/.mullion/cloudflared/cloudflared",              // orphan tunnel, gate 300 gone
-		400: "/opt/homebrew/bin/mullion", 401: "/x/cloudflared", // overdue share
+		301: cf,                                         // orphan tunnel, gate 300 gone
+		400: "/opt/homebrew/bin/mullion", 401: cf, // overdue share
+		402: "/opt/homebrew/bin/cloudflared", // the user's own cloudflared
 		500: "/opt/homebrew/bin/mullion", // the tray, on a pid a dead gate once had
 	}
 	defer fakeProcs(t, procs)()
 	future, past := time.Now().Add(time.Hour), time.Now().Add(-10*time.Minute)
 	save(paths, State{Site: "live", PID: 100, TunnelPID: 101, Expires: future})
 	save(paths, State{Site: "recycled", PID: 200, TunnelPID: 201, Expires: future})
+	save(paths, State{Site: "users", PID: 300, TunnelPID: 402, Expires: future})
 	save(paths, State{Site: "orphan", PID: 300, TunnelPID: 301, Expires: future})
 	save(paths, State{Site: "overdue", PID: 400, TunnelPID: 401, Expires: past})
 	l, _ := net.Listen("tcp", "127.0.0.1:0")
@@ -163,7 +167,10 @@ func TestSweepAndStopCheckNamesBeforeKilling(t *testing.T) {
 	if _, ok := procs[500]; !ok {
 		t.Fatal("killed the Mullion process that reused a dead gate's pid")
 	}
-	if len(swept) != 4 {
+	if _, ok := procs[402]; !ok {
+		t.Fatal("killed the user's own cloudflared: a recycled tunnel pid")
+	}
+	if len(swept) != 5 {
 		t.Fatalf("swept %v", swept)
 	}
 	if _, ok := procs[200]; !ok {
@@ -202,5 +209,34 @@ func TestSweepAndStopCheckNamesBeforeKilling(t *testing.T) {
 	}
 	if err := Stop(paths, "live"); err != nil {
 		t.Fatalf("stopping a share that isn't there: %v", err)
+	}
+
+	// After a reboot the pid of a dead gate belongs to Mullion's agent,
+	// with no gate port open: Stop must not kill it.
+	procs[600] = "/opt/homebrew/bin/mullion"
+	save(paths, State{Site: "reboot", PID: 600, GatePort: closed, Expires: future})
+	if err := Stop(paths, "reboot"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := procs[600]; !ok {
+		t.Fatal("Stop killed a Mullion process that reused a dead gate's pid")
+	}
+}
+
+func TestSweepRemovesLeftoverTempFiles(t *testing.T) {
+	paths := testPaths(t)
+	save(paths, State{Site: "shop", Expires: time.Now().Add(time.Hour)})
+	old := filepath.Join(paths.SharesDir(), ".shop-123.tmp")
+	fresh := filepath.Join(paths.SharesDir(), ".blog-456.tmp")
+	os.WriteFile(old, []byte(`{"password":"x"}`), 0o600)
+	os.WriteFile(fresh, []byte(`{}`), 0o600)
+	past := time.Now().Add(-time.Hour)
+	os.Chtimes(old, past, past)
+	Sweep(paths)
+	if _, err := os.Stat(old); err == nil {
+		t.Fatal("an old temp file (with a password) survived the sweep")
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Fatal("swept a temp file that may be being written")
 	}
 }
