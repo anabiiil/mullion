@@ -113,7 +113,7 @@ func TestFrankenReal(t *testing.T) {
 	a.State.AddSite(config.Site{Name: "demo", Path: dir, Secure: true})
 
 	// 1. php-fpm -> FrankenPHP.
-	if err := a.SetSiteServer(t.Context(), "demo", "frankenphp", false, nil); err != nil {
+	if err := a.SetSiteServer(t.Context(), "demo", "frankenphp", "", false, nil); err != nil {
 		t.Fatal(err)
 	}
 	site := a.State.FindSite("demo")
@@ -171,7 +171,7 @@ func TestFrankenReal(t *testing.T) {
 	}
 
 	// 3. Back to php-fpm: the process is gone and the port closed.
-	if err := a.SetSiteServer(t.Context(), "demo", "fpm", false, nil); err != nil {
+	if err := a.SetSiteServer(t.Context(), "demo", "fpm", "", false, nil); err != nil {
 		t.Fatal(err)
 	}
 	a.EnsureFrankenServers()
