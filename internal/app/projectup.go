@@ -484,7 +484,7 @@ func octaneRequired(dir string) bool {
 	if octaneInstalled(dir) {
 		return true
 	}
-	data, err := readProjectText(dir, "composer.json")
+	data, err := readProjectText(dir, "composer.json", maxProjectText)
 	if err != nil {
 		return false
 	}
@@ -839,7 +839,7 @@ func (a *App) PlanUp(dir string, opt UpOptions) (*UpPlan, error) {
 			note("No .env is created: %s.", printable(err.Error()))
 		}
 	} else {
-		data, err := readProjectText(dir, ".env")
+		data, err := readProjectText(dir, ".env", maxProjectText)
 		if err != nil {
 			note("Your .env is left as it is; it can't be compared: %s.", printable(err.Error()))
 		} else {

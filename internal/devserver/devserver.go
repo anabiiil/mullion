@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -244,28 +245,60 @@ func StopAll(paths pmdir.Paths) {
 // detectRunner picks the package manager (from the lockfile) and the
 // script to run (dev, serve, or start).
 func detectRunner(dir string) (pm, script string, err error) {
+	data, err := readPackageJSON(dir)
+	if err != nil {
+		return "", "", err
+	}
+	pm, script, _, err = Runner(dir, data)
+	return pm, script, err
+}
+
+// readPackageJSON reads a project's package.json: a regular file, at
+// most 1 MB (it comes from a repository).
+func readPackageJSON(dir string) ([]byte, error) {
+	path := filepath.Join(dir, "package.json")
+	if st, err := os.Stat(path); err != nil {
+		return nil, fmt.Errorf("%s has no package.json", dir)
+	} else if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("package.json in %s is not a regular file", dir)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 1<<20+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > 1<<20 {
+		return nil, fmt.Errorf("package.json in %s is larger than 1 MB", dir)
+	}
+	return data, nil
+}
+
+// Runner is what Ensure runs for a project, from its package.json
+// content: the package manager (by lockfile), the script name (dev,
+// serve or start) and that script's text, so `mullion up` can show it.
+func Runner(dir string, packageJSON []byte) (pm, script, text string, err error) {
 	pm = "npm"
 	if _, e := os.Stat(filepath.Join(dir, "pnpm-lock.yaml")); e == nil {
 		pm = "pnpm"
 	} else if _, e := os.Stat(filepath.Join(dir, "yarn.lock")); e == nil {
 		pm = "yarn"
 	}
-	data, err := os.ReadFile(filepath.Join(dir, "package.json"))
-	if err != nil {
-		return "", "", fmt.Errorf("%s has no package.json", dir)
-	}
 	var pkg struct {
 		Scripts map[string]string `json:"scripts"`
 	}
-	if err := json.Unmarshal(data, &pkg); err != nil {
-		return "", "", fmt.Errorf("parsing package.json in %s: %w", dir, err)
+	if err := json.Unmarshal(packageJSON, &pkg); err != nil {
+		return "", "", "", fmt.Errorf("parsing package.json in %s: %w", dir, err)
 	}
 	for _, s := range []string{"dev", "serve", "start"} {
-		if _, ok := pkg.Scripts[s]; ok {
-			return pm, s, nil
+		if t, ok := pkg.Scripts[s]; ok {
+			return pm, s, t, nil
 		}
 	}
-	return "", "", fmt.Errorf("package.json in %s has no dev, serve, or start script", dir)
+	return "", "", "", fmt.Errorf("package.json in %s has no dev, serve, or start script", dir)
 }
 
 // AssignPort returns a stable free dev port not used by other sites.

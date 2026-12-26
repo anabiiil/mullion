@@ -121,7 +121,7 @@ func (a *App) ExportProjectFileWith(name string, opt ExportOptions) (f *projectf
 
 	// The database and services, from what the project's .env points at.
 	env := map[string]string{}
-	if data, err := readProjectText(dir, ".env"); err == nil {
+	if data, err := readProjectText(dir, ".env", maxProjectText); err == nil {
 		env = redis.ParseEnv(string(data))
 	}
 	if db := a.exportDatabase(env); db != nil {
