@@ -59,6 +59,10 @@
   const modalBox = opts => (G('modal') ? G('modal')(opts) : Promise.resolve(null));
   const refreshPanel = () => { try { if (G('refresh')) G('refresh')(); } catch {} };
 
+  // withShareNote adds "The public link was ended…" to a toast when the
+  // change ended the site's share (the endpoint says so).
+  const withShareNote = (msg, res) => (res && res.shareEnded ? msg + ' — ' + res.shareEnded : msg);
+
   // busy shows the panel's blocking overlay around a short action.
   async function busy(label, fn) {
     const b = document.getElementById('busy'), l = document.getElementById('busy-label');
@@ -272,8 +276,8 @@
   // re-syncs both this page and the panel. Returns true on success.
   async function action(label, path, body, done) {
     try {
-      await busy(label, () => call(path, body));
-      if (done) say(done);
+      const r = await busy(label, () => call(path, body));
+      if (done) say(withShareNote(done, r));
       return true;
     } catch (e) {
       say('Error: ' + e.message);
@@ -5334,15 +5338,16 @@ ${pfText(st.error)}</div>
       confirmText: 'Rename',
     });
     if (!to || to.trim() === from) return;
+    let res;
     try {
-      await busy('Renaming ' + from + ' → ' + to + '…', () => call('/api/sites/rename', { name: from, newName: to.trim() }));
+      res = await busy('Renaming ' + from + ' → ' + to + '…', () => call('/api/sites/rename', { name: from, newName: to.trim() }));
     } catch (e) { say('Error: ' + e.message); return; }
     refreshPanel();
     // The server slugifies the name; find what it became.
     const next = to.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, ''); // config.Slugify
     const fav = favsOf(from);
     if (fav.length) prefSet('fav:' + next, fav);
-    say('Renamed to ' + next);
+    say(withShareNote('Renamed to ' + next, res));
     window.dispatchEvent(new CustomEvent('mullion:project-renamed', { detail: { from, to: next } }));
     if (!destroyed && cur === from) { cur = next; load(); }
   }
@@ -5355,9 +5360,10 @@ ${pfText(st.error)}</div>
       confirmText: 'Unlink', danger: true,
     });
     if (!ok) return;
-    try { await busy('Unlinking…', () => call('/api/sites/unlink', { name })); }
+    let res;
+    try { res = await busy('Unlinking…', () => call('/api/sites/unlink', { name })); }
     catch (e) { say('Error: ' + e.message); return; }
-    say('Unlinked ' + name);
+    say(withShareNote('Unlinked ' + name, res));
     destroy();
     refreshPanel();
     window.dispatchEvent(new CustomEvent('mullion:project-unlinked', { detail: { name, kind } }));

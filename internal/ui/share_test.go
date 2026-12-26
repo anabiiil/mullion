@@ -2,11 +2,13 @@ package ui
 
 import (
 	"context"
+	"encoding/json"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -53,7 +55,9 @@ func shareSandboxPanel(t *testing.T) (*httptest.Server, *fakeShareOps) {
 		return *f.live, true
 	}
 	shareOps.start = func(_ context.Context, _ *app.App, in app.ShareInput) (app.ShareView, error) {
+		f.mu.Lock()
 		f.started = append(f.started, in)
+		f.mu.Unlock()
 		v := app.ShareView{Site: in.Site, URL: "https://x-y.trycloudflare.com", Password: "pw-from-start", Status: share.StatusReady,
 			Expires: time.Now().Add(in.Duration)}
 		return v, nil
@@ -70,10 +74,18 @@ func shareSandboxPanel(t *testing.T) (*httptest.Server, *fakeShareOps) {
 }
 
 type fakeShareOps struct {
+	mu       sync.Mutex // started is written by the start job's goroutine
 	live     *app.ShareView
 	started  []app.ShareInput
 	stopped  []string
 	extended []time.Duration
+}
+
+// startedNow copies the recorded starts under the lock.
+func (f *fakeShareOps) startedNow() []app.ShareInput {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]app.ShareInput(nil), f.started...)
 }
 
 func TestShareInfo(t *testing.T) {
@@ -130,7 +142,7 @@ func TestShareStartStopExtend(t *testing.T) {
 			t.Fatalf("%v accepted", body)
 		}
 	}
-	if len(f.started) != 0 {
+	if len(f.startedNow()) != 0 {
 		t.Fatal("a refused share was started")
 	}
 	var job struct{ Job string }
@@ -152,8 +164,8 @@ func TestShareStartStopExtend(t *testing.T) {
 	if res, _ := st.Result.(map[string]any); res["password"] != nil || res["url"] == nil {
 		t.Fatalf("job result = %v (the password must come from info only)", st.Result)
 	}
-	if len(f.started) != 1 || f.started[0].Duration != 30*time.Minute || !f.started[0].AcceptOpenPathRisk || f.started[0].Open[0] != "/hook" {
-		t.Fatalf("started = %+v", f.started)
+	if st := f.startedNow(); len(st) != 1 || st[0].Duration != 30*time.Minute || !st[0].AcceptOpenPathRisk || st[0].Open[0] != "/hook" {
+		t.Fatalf("started = %+v", st)
 	}
 	var v app.ShareView
 	if ok, msg := postJSON(t, srv, "/api/share/extend", map[string]any{"site": "shop", "minutes": 60}, &v); !ok {
@@ -193,10 +205,26 @@ func TestShareInfoNamesExposedFiles(t *testing.T) {
 	}
 	var job struct{ Job string }
 	postJSON(t, srv, "/api/share/start", map[string]any{"site": "shop", "minutes": 30, "acceptExposed": true}, &job)
-	for i := 0; i < 100 && len(f.started) == 0; i++ {
+	for i := 0; i < 100 && len(f.startedNow()) == 0; i++ {
 		time.Sleep(20 * time.Millisecond)
 	}
-	if len(f.started) != 1 || !f.started[0].AcceptExposedFiles {
-		t.Fatalf("started = %+v", f.started)
+	if st := f.startedNow(); len(st) != 1 || !st[0].AcceptExposedFiles {
+		t.Fatalf("started = %+v", st)
+	}
+}
+
+// B4: unlinking a shared site tells the page the public link was ended.
+func TestUnlinkReportsTheEndedShare(t *testing.T) {
+	srv, _ := shareSandboxPanel(t)
+	a, _ := app.New()
+	os.MkdirAll(a.Paths.SharesDir(), 0o700)
+	data, _ := json.Marshal(share.State{Site: "shop", PID: 999_999_0, Status: share.StatusReady, Expires: time.Now().Add(time.Hour)})
+	os.WriteFile(filepath.Join(a.Paths.SharesDir(), "shop.json"), data, 0o600)
+	var out struct{ ShareEnded string }
+	if ok, msg := postJSON(t, srv, "/api/sites/unlink", map[string]string{"Name": "shop"}, &out); !ok {
+		t.Fatal(msg)
+	}
+	if !strings.Contains(out.ShareEnded, "public link was ended") {
+		t.Fatalf("answer %+v", out)
 	}
 }

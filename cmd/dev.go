@@ -32,12 +32,17 @@ var devStartCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		site.DevPaused = false
-		site.Mode = "dev"
+		ended, err := a.SetSiteMode(site.Name, "dev")
+		if err != nil {
+			return err
+		}
 		if err := a.Apply(); err != nil {
 			return err
 		}
 		fmt.Printf("%s is serving the dev server.\n", a.State.Host(*site))
+		if ended {
+			fmt.Println(app.ShareEndedNote)
+		}
 		return nil
 	},
 }
@@ -101,20 +106,15 @@ Great for checking what's actually deployed, or freeing resources.`,
 		if err != nil {
 			return err
 		}
-		if mode == "build" {
-			buildDir, err := a.EnsureBuildOutput(site.Path, site.BuildDir)
-			if err != nil {
-				return err
-			}
-			site.BuildDir = buildDir
-			site.Mode = "build"
-			devserver.Stop(a.Paths, site.Name)
-		} else {
-			site.Mode = "dev"
-			site.DevPaused = false
+		ended, err := a.SetSiteMode(site.Name, mode)
+		if err != nil {
+			return err
 		}
 		if err := a.Apply(); err != nil {
 			return err
+		}
+		if ended {
+			defer fmt.Println(app.ShareEndedNote)
 		}
 		if mode == "build" {
 			fmt.Printf("%s now serves the production build (%s/) — the dev server is stopped.\n",

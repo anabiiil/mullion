@@ -116,10 +116,10 @@ func (a *App) TrustCA() error {
 func (a *App) SecureAll(secure bool) error {
 	for i := range a.State.Sites {
 		if a.State.Sites[i].Secure != secure {
+			a.State.Sites[i].Secure = secure
 			// The share's gate would keep the old port and scheme.
-			_ = a.StopShare(a.State.Sites[i].Name)
+			a.SiteServingChanged(a.State.Sites[i].Name)
 		}
-		a.State.Sites[i].Secure = secure
 	}
 	return a.applyIfEnabled()
 }

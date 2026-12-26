@@ -271,24 +271,6 @@ func (g *Gate) expired() bool {
 // WebSockets) without waiting for a request.
 func (g *Gate) checkExpiry() bool { return g.expired() }
 
-// Watch checks the expiry every interval until ctx ends or the share
-// does. A short wall-clock tick rather than one long timer, for the same
-// reason as expired.
-func (g *Gate) Watch(ctx context.Context, interval time.Duration) {
-	t := time.NewTicker(interval)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-g.done:
-			return
-		case <-t.C:
-			g.checkExpiry()
-		}
-	}
-}
-
 // end closes Done and every hijacked (WebSocket) connection, once.
 func (g *Gate) end() {
 	g.mu.Lock()

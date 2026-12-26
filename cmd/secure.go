@@ -5,6 +5,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"pm/internal/app"
+
 	"pm/internal/caddy"
 )
 
@@ -27,8 +29,12 @@ var secureCmd = &cobra.Command{
 			return nil
 		}
 		// A share of the site ends: its link would keep the old scheme.
-		if _, err := a.SetSiteSecure(site.Name, true); err != nil {
+		ended, err := a.SetSiteSecure(site.Name, true)
+		if err != nil {
 			return err
+		}
+		if ended {
+			fmt.Println(app.ShareEndedNote)
 		}
 		// Make sure Caddy's local root CA is in the system trust store so
 		// browsers show the padlock (one-time confirmation prompt).
@@ -55,8 +61,12 @@ var unsecureCmd = &cobra.Command{
 		if site == nil {
 			return fmt.Errorf("no site named %q", name)
 		}
-		if _, err := a.SetSiteSecure(site.Name, false); err != nil {
+		ended, err := a.SetSiteSecure(site.Name, false)
+		if err != nil {
 			return err
+		}
+		if ended {
+			fmt.Println(app.ShareEndedNote)
 		}
 		fmt.Printf("Now serving http://%s\n", a.State.Host(*site))
 		return nil

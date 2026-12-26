@@ -4,6 +4,8 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
+
+	"pm/internal/app"
 )
 
 var renameCmd = &cobra.Command{
@@ -27,9 +29,12 @@ first names the site to rename.`,
 		}
 		// The share ends (its link points at the old host); servers keyed
 		// by the old name come back under the new one.
-		renamed, err := a.RenameSite(oldName, newName)
+		renamed, ended, err := a.RenameSite(oldName, newName)
 		if err != nil {
 			return err
+		}
+		if ended {
+			fmt.Println(app.ShareEndedNote)
 		}
 		site := &renamed
 		scheme := "http"

@@ -264,24 +264,11 @@ func (a *App) ShareWarnings(name string) []string {
 // envDebugOn reports whether the project's .env turns APP_DEBUG on (its
 // last assignment wins, as in phpdotenv).
 func envDebugOn(dir string) bool {
-	data, err := readProjectText(dir, ".env", maxProjectText)
-	if err != nil {
-		return false
+	switch strings.ToLower(shareEnvValue(dir, "APP_DEBUG", ".env")) {
+	case "true", "1", "on", "yes", "(true)":
+		return true
 	}
-	on := false
-	for _, line := range strings.Split(string(data), "\n") {
-		if envLineKey(line) != "APP_DEBUG" {
-			continue
-		}
-		_, v, _ := strings.Cut(line, "=")
-		v = strings.TrimSpace(v)
-		if i := strings.Index(v, " #"); i >= 0 {
-			v = strings.TrimSpace(v[:i])
-		}
-		v = strings.ToLower(strings.Trim(v, `"'`))
-		on = v == "true" || v == "1" || v == "on" || v == "yes" || v == "(true)"
-	}
-	return on
+	return false
 }
 
 func viewOf(st share.State, withPassword bool) ShareView {
@@ -332,6 +319,12 @@ func (a *App) ShareOf(name string) (ShareView, bool) {
 		return ShareView{}, false
 	}
 	return viewOf(st, true), true
+}
+
+// siteShared reports whether the site has a share, or one starting.
+func (a *App) siteShared(name string) bool {
+	st, err := share.Load(a.Paths, config.Slugify(name))
+	return err == nil && st.Status != share.StatusFailed || a.ShareStarting(name)
 }
 
 // StopShare ends a site's share; a site that isn't shared is fine.
@@ -406,6 +399,9 @@ func (a *App) StartShare(ctx context.Context, in ShareInput) (ShareView, error) 
 	s, err := a.shareSite(in.Site)
 	if err != nil {
 		return ShareView{}, err
+	}
+	if a.UpRunning(s.Name) {
+		return ShareView{}, fmt.Errorf("%s is being set up by `mullion up`; share it once that has finished", s.Name)
 	}
 	if err := a.checkServedFolders(s); err != nil {
 		return ShareView{}, err

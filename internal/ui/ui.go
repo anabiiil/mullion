@@ -89,6 +89,15 @@ type linkResult struct {
 	ProjectFile bool `json:"projectFile,omitempty"`
 }
 
+// shareEndedResult tells the page that a change ended the site's public
+// link, so its toast can say so (nil when nothing was shared).
+func shareEndedResult(ended bool) any {
+	if !ended {
+		return nil
+	}
+	return map[string]string{"shareEnded": app.ShareEndedNote}
+}
+
 // applySite converges the machine after a state change. A variable so
 // tests can stand in for Apply, which edits the real hosts file and
 // talks to the global Caddy.
@@ -698,7 +707,8 @@ func newMux(token string) *http.ServeMux {
 			return nil, err
 		}
 		// A share of the site ends: its link would keep the old scheme.
-		if _, err := a.SetSiteSecure(in.Name, in.Secure); err != nil {
+		ended, err := a.SetSiteSecure(in.Name, in.Secure)
+		if err != nil {
 			return nil, err
 		}
 		if in.Secure {
@@ -706,7 +716,7 @@ func newMux(token string) *http.ServeMux {
 				return nil, err
 			}
 		}
-		return nil, nil
+		return shareEndedResult(ended), nil
 	})
 	api("/api/sites/unlink", func(a *app.App, r *http.Request) (any, error) {
 		var in struct{ Name string }
@@ -715,7 +725,8 @@ func newMux(token string) *http.ServeMux {
 		}
 		// Its share and its own servers (FrankenPHP runs on its own)
 		// end with it.
-		return nil, a.UnlinkSite(in.Name)
+		ended, err := a.UnlinkSite(in.Name)
+		return shareEndedResult(ended), err
 	})
 	api("/api/node/install", func(a *app.App, r *http.Request) (any, error) {
 		var in struct{ Version string }
@@ -752,37 +763,19 @@ func newMux(token string) *http.ServeMux {
 		}
 		// Its share ends; the dev and FrankenPHP servers, keyed by name,
 		// come back under the new one.
-		_, err := a.RenameSite(in.Name, in.NewName)
-		return nil, err
+		_, ended, err := a.RenameSite(in.Name, in.NewName)
+		return shareEndedResult(ended), err
 	})
 	api("/api/sites/mode", func(a *app.App, r *http.Request) (any, error) {
 		var in struct{ Name, Mode string }
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			return nil, err
 		}
-		site := a.State.FindSite(in.Name)
-		if site == nil {
-			return nil, fmt.Errorf("no site named %q", in.Name)
+		ended, err := a.SetSiteMode(in.Name, in.Mode)
+		if err != nil {
+			return nil, err
 		}
-		if site.Kind != "node" {
-			return nil, fmt.Errorf("%s is not a frontend site", in.Name)
-		}
-		switch in.Mode {
-		case "build":
-			buildDir, err := a.EnsureBuildOutput(site.Path, site.BuildDir)
-			if err != nil {
-				return nil, err
-			}
-			site.BuildDir = buildDir
-			site.Mode = "build"
-			devserver.Stop(a.Paths, site.Name)
-		case "dev":
-			site.Mode = "dev"
-			site.DevPaused = false
-		default:
-			return nil, fmt.Errorf("invalid mode %q", in.Mode)
-		}
-		return nil, a.Apply()
+		return shareEndedResult(ended), a.Apply()
 	})
 	api("/api/dev/start", func(a *app.App, r *http.Request) (any, error) {
 		var in struct{ Name string }
@@ -793,8 +786,10 @@ func newMux(token string) *http.ServeMux {
 		if site == nil || site.Kind != "node" {
 			return nil, fmt.Errorf("no frontend site named %q", in.Name)
 		}
-		site.DevPaused = false
-		site.Mode = "dev"
+		ended, err := a.SetSiteMode(site.Name, "dev")
+		if err != nil {
+			return nil, err
+		}
 		if err := a.Apply(); err != nil {
 			return nil, err
 		}
@@ -807,7 +802,7 @@ func newMux(token string) *http.ServeMux {
 			}
 			return nil, fmt.Errorf("the dev server did not come up — last log lines:\n%s", devserver.LogTail(a.Paths, site.Name))
 		}
-		return nil, nil
+		return shareEndedResult(ended), nil
 	})
 	api("/api/dev/stop", func(a *app.App, r *http.Request) (any, error) {
 		var in struct{ Name string }

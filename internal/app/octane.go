@@ -174,9 +174,12 @@ func (a *App) octaneInfo(s config.Site) OctaneInfo {
 // starts at 2.3, which needs Laravel 10 and PHP 8.1; Composer decides
 // the rest and its own error is shown as is.
 func octaneInstallNote(dir, phpVersion string, lock composerLockInfo) string {
-	data, err := os.ReadFile(filepath.Join(dir, "composer.json"))
-	if err != nil {
+	data, err := readProjectText(dir, "composer.json", maxProjectText)
+	if os.IsNotExist(err) {
 		return "This project has no composer.json — Octane is a Composer package"
+	}
+	if err != nil {
+		return "composer.json can't be read: " + err.Error()
 	}
 	var manifest struct {
 		Require    map[string]string `json:"require"`

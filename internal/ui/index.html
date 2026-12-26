@@ -2310,8 +2310,9 @@ async function act(label, path, body, after) {
   $('busy-label').textContent = label;
   $('busy').classList.add('show');
   try {
-    await api(path, body || {});
-    if (after) toast(after);
+    const r = await api(path, body || {});
+    // A change that ended the site's public link says so (shareEnded).
+    if (after) toast(r && r.shareEnded ? after + ' — ' + r.shareEnded : after);
   } catch (e) {
     toast('Error: ' + e.message);
   } finally {

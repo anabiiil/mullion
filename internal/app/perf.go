@@ -679,7 +679,13 @@ func (a *App) SetProdMode(ctx context.Context, site string, on, optimize bool, o
 			p.ProdOptimized = false
 		}
 	}
+	wasProd := p.Prod
 	p.Prod = on
+	// What the site serves changed (the build instead of the dev server,
+	// or debug settings): a share of it ends.
+	if wasProd != on && a.SiteServingChanged(s.Name) {
+		say(ShareEndedNote)
+	}
 	if on {
 		p.ProdSince = time.Now().Unix()
 	} else {

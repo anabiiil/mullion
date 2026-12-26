@@ -890,6 +890,9 @@ func (a *App) PlanUp(dir string, opt UpOptions) (*UpPlan, error) {
 	if w.buildDir != "" && !w.newSite {
 		siteDetail = append(siteDetail, "build folder "+filepath.ToSlash(w.buildDir))
 	}
+	if !w.newSite && (w.secure != nil || w.buildDir != "") && a.siteShared(p.Site) {
+		siteDetail = append(siteDetail, "ends its public link (the share)")
+	}
 	host := p.Site + "." + a.State.Config.TLD
 	if w.newSite {
 		d := []string{w.kind + " site"}
@@ -1426,9 +1429,11 @@ func (a *App) runUp(ctx context.Context, p *UpPlan, out io.Writer, progress func
 			}
 		}
 	}
+	servingChanged := false
 	if w.secure != nil && s.Secure != *w.secure {
 		s.Secure, changed = *w.secure, true
 		turnedSecure = *w.secure
+		servingChanged = true
 	}
 	if w.aliases != nil {
 		s.Aliases, changed = w.aliases, true
@@ -1438,6 +1443,12 @@ func (a *App) runUp(ctx context.Context, p *UpPlan, out io.Writer, progress func
 			return err
 		}
 		s.BuildDir, changed = w.buildDir, true
+		servingChanged = true
+	}
+	// A share of the site would keep the old scheme, or serve a folder
+	// that was never checked: it ends.
+	if servingChanged && !w.newSite && a.SiteServingChanged(p.Site) {
+		say(ShareEndedNote)
 	}
 	if w.finish {
 		// The last up stopped before the end: Apply (and trust) again.

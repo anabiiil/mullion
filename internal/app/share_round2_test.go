@@ -33,8 +33,8 @@ func TestSiteChangesEndTheirShare(t *testing.T) {
 		name string
 		run  func(a *App) error
 	}{
-		{"unlink", func(a *App) error { return a.UnlinkSite("shop") }},
-		{"rename", func(a *App) error { _, err := a.RenameSite("shop", "store"); return err }},
+		{"unlink", func(a *App) error { _, err := a.UnlinkSite("shop"); return err }},
+		{"rename", func(a *App) error { _, _, err := a.RenameSite("shop", "store"); return err }},
 		{"https on", func(a *App) error { _, err := a.SetSiteSecure("shop", true); return err }},
 		{"https all on", func(a *App) error { return a.SecureAll(true) }},
 		{"tld", func(a *App) error { return a.SetTLD("localhost") }},
@@ -56,10 +56,10 @@ func TestSiteChangesEndTheirShare(t *testing.T) {
 	a, _ := shareSandbox(t)
 	a.State.Sites[0].Secure = true
 	deadShare(t, a, "shop")
-	if changed, _ := a.SetSiteSecure("shop", true); changed || shareGone(a, "shop") {
+	if ended, _ := a.SetSiteSecure("shop", true); ended || shareGone(a, "shop") {
 		t.Fatal("an unchanged HTTPS setting ended the share")
 	}
-	if changed, _ := a.SetSiteSecure("shop", false); !changed || !shareGone(a, "shop") {
+	if ended, _ := a.SetSiteSecure("shop", false); !ended || !shareGone(a, "shop") {
 		t.Fatal("HTTPS off kept the share")
 	}
 }

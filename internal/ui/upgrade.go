@@ -24,6 +24,9 @@ import (
 // clears it.
 const upgradedPref = "update.justUpgraded"
 
+// upgradeRun installs the new release; a variable so tests never upgrade.
+var upgradeRun = selfupdate.Upgrade
+
 // registerUpgrade adds the "About & updates" endpoints:
 //
 //	/api/upgrade/status {force} → selfupdate.Info (latest best-effort, ≤8s)
@@ -38,9 +41,6 @@ const upgradedPref = "update.justUpgraded"
 // macOS by quitting and reopening Mullion.app (whose window-host child
 // is this process), on Windows by starting `mullion ui`, which replaces
 // the old app-mode browser window.
-// upgradeRun installs the new release; a variable so tests never upgrade.
-var upgradeRun = selfupdate.Upgrade
-
 func registerUpgrade(api apiRegistrar) {
 	api("/api/upgrade/status", func(a *app.App, r *http.Request) (any, error) {
 		var in struct{ Force bool }

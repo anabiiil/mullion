@@ -38,9 +38,12 @@ quick tunnel, no account needed), behind a password, for a limited time
 (1 hour by default, 24 hours at most). The site becomes reachable
 from the internet through Cloudflare while the share runs. It ends by
 itself at its end time; with ` + "`mullion share stop`" + `, ` + "`mullion stop`" + ` or the
-panel's Stop; when the site is unlinked or renamed, or HTTPS is turned
-on or off for it; when the TLD changes; and with uninstall. It does not
-come back after the computer restarts (` + "`mullion restart`" + ` keeps it).
+panel's Stop; when what the site serves changes (unlink, rename, HTTPS
+on or off, dev server or build, production-like mode, a ` + "`mullion up`" + ` that
+changes HTTPS or the build folder), which Mullion reports as "The public
+link was ended"; when the TLD changes; and with uninstall. It can't start
+while ` + "`mullion up`" + ` sets the site up. It does not come back after the
+computer restarts (` + "`mullion restart`" + ` keeps it).
 
 Visitors first see a small login page ("Shared from Mullion") and type
 the password; a cookie keeps them in afterwards. The password is

@@ -159,12 +159,14 @@ var unlinkCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if err := a.CheckNotSettingUp(name, "unlink it"); err != nil {
+		// Its share, dev server and FrankenPHP server end with it;
+		// UnlinkSite refuses while `mullion up` sets the site up.
+		ended, err := a.UnlinkSite(name)
+		if err != nil {
 			return err
 		}
-		// Its share, dev server and FrankenPHP server end with it.
-		if err := a.UnlinkSite(name); err != nil {
-			return err
+		if ended {
+			fmt.Println(app.ShareEndedNote)
 		}
 		fmt.Println("Unlinked", name)
 		return nil
