@@ -248,6 +248,11 @@ func (a *App) EnsureDevServers() map[string]int {
 		if s.Kind != "node" || s.Mode == "build" || s.DevPaused {
 			continue
 		}
+		// `mullion up` is setting the site up (its setup commands change
+		// the dependencies): only that up starts its dev server.
+		if a.upBlocked(s.Name) {
+			continue
+		}
 		if devserver.Running(a.Paths, s.Name) == 0 {
 			a.progress("Starting " + s.Name + "'s dev server (a first start installs its dependencies)…")
 		}

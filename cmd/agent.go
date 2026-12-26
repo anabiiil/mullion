@@ -83,7 +83,7 @@ var agentCmd = &cobra.Command{
 				return
 			}
 			site := a.State.FindSite(name)
-			if site == nil || site.Kind != "node" || site.Mode == "build" {
+			if site == nil || site.Kind != "node" || site.Mode == "build" || a.UpRunning(site.Name) {
 				return
 			}
 			fmt.Printf("wake: %s\n", name)
@@ -116,7 +116,7 @@ var agentCmd = &cobra.Command{
 				var sleeping []string
 				for i := range a.State.Sites {
 					site := &a.State.Sites[i]
-					if site.Kind != "node" || site.Mode == "build" || site.DevPaused {
+					if site.Kind != "node" || site.Mode == "build" || site.DevPaused || a.UpRunning(site.Name) {
 						continue
 					}
 					idleNoTab, idleWithTab, never := a.State.Config.DevIdle(*site)
@@ -183,6 +183,15 @@ var agentCmd = &cobra.Command{
 				json.NewEncoder(w).Encode(out)
 				return
 			}
+			// `mullion up` is setting the site up: a holding page, no wake.
+			if a, err := app.New(); err == nil && a.UpRunning(name) {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Retry-After", "5")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				fmt.Fprintf(w, setupPage, html.EscapeString(name))
+				return
+			}
 			go wake(name)
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-store")
@@ -196,6 +205,16 @@ var agentCmd = &cobra.Command{
 		return http.ListenAndServe(fmt.Sprintf("127.0.0.1:%d", agent.Port), nil)
 	},
 }
+
+// setupPage holds a site while `mullion up` sets it up.
+const setupPage = `<!doctype html><html><head><meta charset="utf-8">
+<meta http-equiv="refresh" content="5"><title>Setting up…</title>
+<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
+background:#f6f7f9;color:#1a1d26;font:15px/1.6 "Segoe UI",system-ui,sans-serif}
+@media (prefers-color-scheme: dark){body{background:#0c0e13;color:#e7e9f1}}
+p{color:#737a8c;margin:6px 0 0;font-size:13px}</style></head><body>
+<div style="text-align:center;padding:0 20px"><b>%s is being set up by mullion up…</b>
+<p>Its setup commands are running. This page refreshes by itself.</p></div></body></html>`
 
 const wakePage = `<!doctype html><html><head><meta charset="utf-8">
 <title>Starting…</title>

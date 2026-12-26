@@ -716,6 +716,9 @@ func newMux(token string) *http.ServeMux {
 			return nil, fmt.Errorf("no site named %q", in.Name)
 		}
 		name := site.Name
+		if err := a.CheckNotSettingUp(name, "unlink it"); err != nil {
+			return nil, err
+		}
 		if !a.State.RemoveSite(name) {
 			return nil, fmt.Errorf("no site named %q", in.Name)
 		}
@@ -760,6 +763,9 @@ func newMux(token string) *http.ServeMux {
 		site := a.State.FindSite(in.Name)
 		if site == nil {
 			return nil, fmt.Errorf("no site named %q", in.Name)
+		}
+		if err := a.CheckNotSettingUp(site.Name, "rename it"); err != nil {
+			return nil, err
 		}
 		// The dev server's pid/log files are keyed by name — stop it
 		// under the old name; Apply restarts it under the new one.

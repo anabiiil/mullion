@@ -161,3 +161,12 @@ func (a *App) endUp(site string) {
 	}
 	upOwned.Unlock()
 }
+
+// CheckNotSettingUp refuses a change to the site (unlink, rename) while
+// `mullion up` sets it up.
+func (a *App) CheckNotSettingUp(site, what string) error {
+	if a.UpRunning(site) {
+		return errUpBusy(site, what)
+	}
+	return nil
+}

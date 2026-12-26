@@ -2,6 +2,8 @@ package ui
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net/http/httptest"
 	"os"
@@ -12,6 +14,8 @@ import (
 
 	"pm/internal/app"
 	"pm/internal/config"
+	"pm/internal/selfupdate"
+	"pm/internal/sysproc"
 )
 
 // projectFileSandbox is a panel over a sandbox HOME with a PHP site
@@ -324,5 +328,34 @@ func TestProjectFileApplyLetsInstallsRunDuringSetup(t *testing.T) {
 		t.Error("installMu not released at the end")
 	} else {
 		jobs.installMu.Unlock()
+	}
+}
+
+// While `mullion up` sets a site up, it can't be unlinked or renamed and
+// Mullion can't be upgraded.
+func TestPanelRefusesWhileUpRuns(t *testing.T) {
+	_, srv, _ := projectFileSandbox(t)
+	a, err := app.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := upgradeRun
+	upgradeRun = func(context.Context, selfupdate.Reporter) (selfupdate.Result, error) {
+		t.Error("an upgrade ran during up")
+		return selfupdate.Result{}, errors.New("no")
+	}
+	defer func() { upgradeRun = old }()
+	rec := fmt.Sprintf(`{"pid":%d,"exe":%q}`, os.Getpid(), sysproc.ProcessName(os.Getpid()))
+	if err := os.WriteFile(filepath.Join(a.Paths.PidsDir(), "up-shop.json"), []byte(rec), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for path, body := range map[string]map[string]string{
+		"/api/sites/unlink":  {"name": "shop"},
+		"/api/sites/rename":  {"name": "shop", "newName": "shop2"},
+		"/api/upgrade/start": {},
+	} {
+		if ok, msg := postJSON(t, srv, path, body, nil); ok || !strings.Contains(msg, "mullion up") {
+			t.Errorf("%s: %v %s", path, ok, msg)
+		}
 	}
 }
