@@ -55,6 +55,23 @@ func KillTree(pid int) {
 	go terminate(pid, 5*time.Second)
 }
 
+// EndTree is KillTree that waits: SIGTERM to the group, SIGKILL after 5
+// seconds to whatever is left, and it returns when the group is gone (or
+// after 2 more seconds), so a caller that exits next leaves no child.
+func EndTree(pid int) {
+	if pid <= 0 {
+		return
+	}
+	endTree(pid, 5*time.Second)
+}
+
+func endTree(pid int, grace time.Duration) {
+	terminate(pid, grace)
+	for deadline := time.Now().Add(2 * time.Second); groupAlive(pid) && time.Now().Before(deadline); {
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 // detachedShell builds a worker's command: /bin/sh -c in its own
 // session, so it outlives the CLI/panel that started it.
 func detachedShell(command string) *exec.Cmd {

@@ -359,3 +359,34 @@ func TestPanelRefusesWhileUpRuns(t *testing.T) {
 		}
 	}
 }
+
+// N9: the card of a --build twin says which site the file describes and
+// offers nothing to apply.
+func TestProjectFileCardOfABuildTwin(t *testing.T) {
+	dir, srv, runs := projectFileSandbox(t)
+	if err := os.WriteFile(filepath.Join(dir, "mullion.yml"), []byte("version: 1\nname: shop\nsetup:\n  - echo hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a, err := app.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.State.AddSite(config.Site{Name: "shop-build", Path: dir, Kind: "static", BuildDir: "dist"})
+	if err := a.State.Save(); err != nil {
+		t.Fatal(err)
+	}
+	var st struct {
+		Describes string      `json:"describes"`
+		Plan      *app.UpPlan `json:"plan"`
+	}
+	postJSON(t, srv, "/api/project/file/status", map[string]string{"site": "shop-build"}, &st)
+	if st.Describes != "shop" || st.Plan != nil {
+		t.Errorf("twin status = %+v", st)
+	}
+	if ok, _ := postJSON(t, srv, "/api/project/file/apply", map[string]string{"site": "shop-build", "hash": "x"}, nil); ok {
+		t.Error("the twin's card applied")
+	}
+	if len(*runs) != 0 {
+		t.Error("ran")
+	}
+}

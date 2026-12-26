@@ -2,7 +2,8 @@
 // home folder: Main points HOME and every other home-derived location
 // (USERPROFILE, APPDATA, LOCALAPPDATA, SystemDrive, XDG_*) at a temporary
 // folder for the whole test binary, and fails the run loudly when the
-// real shell profiles or ~/.mullion changed while the tests ran.
+// real shell profiles changed while the tests ran (a change in
+// ~/.mullion only warns: a running Mullion writes there by itself).
 //
 // Use it from a package's TestMain:
 //
@@ -14,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -72,13 +74,29 @@ func run(m *testing.M) int {
 			changed = append(changed, p)
 		}
 	}
-	if len(changed) > 0 {
+	// A shell profile changed: a test reached the real home — fatal.
+	// ~/.mullion only warns: a Mullion running on this machine (agent,
+	// panel) writes there by itself.
+	var fatal, warn []string
+	for _, c := range changed {
+		if strings.Contains(filepath.ToSlash(c), "/.mullion") || strings.Contains(filepath.ToSlash(c), `/Mullion`) {
+			warn = append(warn, c)
+		} else {
+			fatal = append(fatal, c)
+		}
+	}
+	if len(warn) > 0 {
+		fmt.Fprintln(os.Stderr, "\ntesthome: warning: Mullion's real folder changed while the tests ran (the running Mullion may have saved it):")
+		for _, c := range warn {
+			fmt.Fprintln(os.Stderr, "testhome:   "+c)
+		}
+	}
+	if len(fatal) > 0 {
 		fmt.Fprintln(os.Stderr, "\n!!! testhome: the tests changed files in the REAL home folder:")
-		for _, c := range changed {
+		for _, c := range fatal {
 			fmt.Fprintln(os.Stderr, "!!!   "+c)
 		}
 		fmt.Fprintln(os.Stderr, "!!! A test resolved the real home instead of the temporary one. Find it and sandbox it.")
-		fmt.Fprintln(os.Stderr, "!!! (If Mullion itself is running on this machine, it may have saved ~/.mullion meanwhile.)")
 		if code == 0 {
 			code = 1
 		}

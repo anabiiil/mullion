@@ -466,6 +466,25 @@ func HasProjectFile(dir string) bool {
 	return !errors.Is(err, projectfile.ErrNotFound)
 }
 
+// ProjectFileSite names the linked site the folder's mullion.yml
+// describes ("" when the file can't be read or no site matches): the
+// card of another site on the same folder (a --build twin) points at it.
+func (a *App) ProjectFileSite(dir string) string {
+	dir = filepath.Clean(dir)
+	f, _, err := projectfile.Load(dir)
+	if err != nil {
+		return ""
+	}
+	want := f.Name
+	if want == "" {
+		want = config.Slugify(filepath.Base(dir))
+	}
+	if s := a.upSiteFor(dir, want, f.Type); s != nil {
+		return s.Name
+	}
+	return ""
+}
+
 // upSiteFor is the site linked to dir, if any: by path, preferring the
 // one named want, then one of the file's kind, then any but a --build
 // twin (which shares the folder).

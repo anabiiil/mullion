@@ -308,7 +308,9 @@ func runProjectCmdFor(ctx context.Context, cmd *exec.Cmd, command string, onOutp
 	select {
 	case err = <-done:
 	case <-ctx.Done():
-		workers.KillTree(cmd.Process.Pid)
+		// Waits until the whole group is gone: the caller (Ctrl+C in
+		// mullion up) may exit right after.
+		workers.EndTree(cmd.Process.Pid)
 		<-done
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return -1, fmt.Errorf("`%s` did not finish within %s and was stopped", command, limit)
