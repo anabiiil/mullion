@@ -43,12 +43,12 @@ func projectFileSandbox(t *testing.T) (dir string, srv *httptest.Server, runs *[
 }
 
 type fileStatus struct {
-	Exists bool         `json:"exists"`
-	File   string       `json:"file"`
-	Error  string       `json:"error"`
-	Line   int          `json:"line"`
-	Plan   *app.UpPlan  `json:"plan"`
-	InSync bool         `json:"inSync"`
+	Exists bool        `json:"exists"`
+	File   string      `json:"file"`
+	Error  string      `json:"error"`
+	Line   int         `json:"line"`
+	Plan   *app.UpPlan `json:"plan"`
+	InSync bool        `json:"inSync"`
 }
 
 func TestProjectFileStatus(t *testing.T) {

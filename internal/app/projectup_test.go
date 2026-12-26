@@ -27,9 +27,9 @@ type upBox struct {
 	a      *App
 	events []string
 	// engine/service state of the fakes
-	dbInstalled map[string]string
-	dbRunning   map[string]bool
-	dbs         map[string][]string
+	dbInstalled  map[string]string
+	dbRunning    map[string]bool
+	dbs          map[string][]string
 	svcInstalled map[string]string
 	svcRunning   map[string]bool
 	// onCommand runs inside the fake command runner.
@@ -37,7 +37,9 @@ type upBox struct {
 	server    []string
 }
 
-func (b *upBox) log(format string, args ...any) { b.events = append(b.events, fmt.Sprintf(format, args...)) }
+func (b *upBox) log(format string, args ...any) {
+	b.events = append(b.events, fmt.Sprintf(format, args...))
+}
 
 func newUpBox(t *testing.T) *upBox {
 	t.Helper()

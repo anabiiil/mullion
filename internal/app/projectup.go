@@ -129,7 +129,7 @@ type upWork struct {
 	addWorkers    []projectfile.Worker
 	updateWorkers []upWorkerChange
 	adoptWorkers  []upWorkerChange // hand-made workers that match the file's
-	removeWorkers []string // ids
+	removeWorkers []string         // ids
 }
 
 type upDB struct {
@@ -581,7 +581,9 @@ func (a *App) PlanUp(dir string, opt UpOptions) (*UpPlan, error) {
 	}
 	p := &UpPlan{Dir: dir, File: filepath.Base(path), f: f, Steps: []UpStep{}, Commands: []UpCommand{}, Notes: []string{}}
 	w := &p.work
-	step := func(id, title, detail string) { p.Steps = append(p.Steps, UpStep{ID: id, Title: title, Detail: detail}) }
+	step := func(id, title, detail string) {
+		p.Steps = append(p.Steps, UpStep{ID: id, Title: title, Detail: detail})
+	}
 	note := func(format string, args ...any) { p.Notes = append(p.Notes, fmt.Sprintf(format, args...)) }
 
 	// ── the site ────────────────────────────────────────────────
