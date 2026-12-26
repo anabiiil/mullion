@@ -130,6 +130,8 @@ func printUpPlan(out io.Writer, p *app.UpPlan) {
 			case "setup":
 				n++
 				fmt.Fprintf(out, "  setup %d: %s\n", n, safeText(c.Command))
+			case "dev":
+				fmt.Fprintf(out, "  dev server (%s): %s\n", safeText(c.Name), safeText(c.Command))
 			default:
 				auto := ""
 				if c.AutoStart {

@@ -5177,7 +5177,7 @@
       `<li>${pfText(s.title)}${s.detail ? ` <span class="mp-sub">— ${pfText(s.detail)}</span>` : ''}</li>`).join('')}</ol>` : '';
     let n = 0;
     const cmds = p.commands.length ? `<div style="margin-top:12px"><b>Commands from the file</b> <span class="mp-sub">— they run in the project with your rights</span>${p.commands.map(c =>
-      `<div style="margin-top:8px"><span class="mp-sub">${c.kind === 'setup' ? 'Setup command ' + (++n) : 'Worker ' + pfText(c.name) + (c.autoStart ? ' (starts with the stack)' : '')}</span>${pfCmd(c.command)}</div>`).join('')}</div>` : '';
+      `<div style="margin-top:8px"><span class="mp-sub">${c.kind === 'setup' ? 'Setup command ' + (++n) : c.kind === 'dev' ? 'Dev server (' + pfText(c.name) + ')' : 'Worker ' + pfText(c.name) + (c.autoStart ? ' (starts with the stack)' : '')}</span>${pfCmd(c.command)}</div>`).join('')}</div>` : '';
     const notes = p.notes.length ? `<ul class="mp-sub" style="margin:12px 0 0; padding-left:18px; line-height:1.6">${p.notes.map(x => `<li>${pfText(x)}</li>`).join('')}</ul>` : '';
     return steps + cmds + notes;
   }
