@@ -60,6 +60,9 @@ func TestExportProjectFile(t *testing.T) {
 		t.Errorf("setup = %v", f.Setup)
 	}
 	all := strings.Join(notes, "\n")
+	if !strings.Contains(all, `"Queue" is written as "Queue 2"`) {
+		t.Errorf("no rename note:\n%s", all)
+	}
 	if !strings.Contains(all, `"Tab" is left out`) || !strings.Contains(all, `"Deploy" is left out`) || !strings.Contains(all, "secret") {
 		t.Errorf("notes:\n%s", all)
 	}

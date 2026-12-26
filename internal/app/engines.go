@@ -7,7 +7,9 @@ import (
 
 	"pm/internal/mongodb"
 	"pm/internal/mysql"
+	"pm/internal/pmdir"
 	"pm/internal/postgres"
+	"pm/internal/sysproc"
 	"pm/internal/vcredist"
 )
 
@@ -82,6 +84,11 @@ func (a *App) InstallPostgres(ctx context.Context, arg string) (string, error) {
 	if err := postgres.EnsureInitialized(a.Paths, version); err != nil {
 		return "", err
 	}
+	// The download took minutes: read what others saved meanwhile before
+	// saving (the caller's state must be saved already).
+	if err := a.reloadState(); err != nil {
+		return "", err
+	}
 
 	if switchingMajor {
 		fmt.Printf("Old data directory for %s kept at %s\n", postgres.Label(prev), postgres.DataDir(a.Paths, prev))
@@ -106,6 +113,11 @@ func (a *App) StartPostgres() error {
 		return fmt.Errorf("PostgreSQL is not installed (run: mullion postgres install)")
 	}
 	if err := postgres.Start(a.Paths, v); err != nil {
+		return err
+	}
+	// The start can take a while: what others saved meanwhile is read
+	// again before this change is saved.
+	if err := a.reloadState(); err != nil {
 		return err
 	}
 	a.State.Config.PostgresStopped = false
@@ -210,6 +222,11 @@ func (a *App) InstallMongo(ctx context.Context, arg string) (string, error) {
 	if err := mongodb.EnsureInitialized(a.Paths, version); err != nil {
 		return "", err
 	}
+	// The download took minutes: read what others saved meanwhile before
+	// saving (the caller's state must be saved already).
+	if err := a.reloadState(); err != nil {
+		return "", err
+	}
 
 	a.State.Config.Mongo = version
 	a.State.Config.MongoStopped = false
@@ -230,6 +247,11 @@ func (a *App) StartMongo() error {
 		return fmt.Errorf("MongoDB is not installed (run: mullion mongo install)")
 	}
 	if err := mongodb.Start(a.Paths, v); err != nil {
+		return err
+	}
+	// The start can take a while: what others saved meanwhile is read
+	// again before this change is saved.
+	if err := a.reloadState(); err != nil {
 		return err
 	}
 	a.State.Config.MongoStopped = false
@@ -301,6 +323,11 @@ func (a *App) StartMySQL() error {
 	if err := mysql.Start(a.Paths, v); err != nil {
 		return err
 	}
+	// The start can take a while: what others saved meanwhile is read
+	// again before this change is saved.
+	if err := a.reloadState(); err != nil {
+		return err
+	}
 	a.State.Config.MySQLStopped = false
 	return a.State.Save()
 }
@@ -318,4 +345,19 @@ func (a *App) StopMySQL() error {
 	}
 	a.State.Config.MySQLStopped = true
 	return a.State.Save()
+}
+
+// ForeignMySQL names another MySQL server holding Mullion's MySQL port (a
+// resurrected brew service, Laragon…), or "" when the port is free or
+// Mullion's own mysqld holds it. Every connection would hit that server:
+// the panel's start button and `mullion up` refuse to use it.
+func ForeignMySQL(a *App) string {
+	if !mysql.Running() || len(sysproc.ProcessesUnder(a.Paths.Home, pmdir.ExeName("mysqld"))) > 0 {
+		return ""
+	}
+	_, name := sysproc.PortOwner(mysql.Port)
+	if name == "" {
+		name = "unknown"
+	}
+	return name
 }

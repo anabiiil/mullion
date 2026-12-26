@@ -37,6 +37,7 @@ import (
 	"pm/internal/caddy"
 	"pm/internal/config"
 	"pm/internal/devserver"
+	"pm/internal/frankenphp"
 	"pm/internal/mailpit"
 	"pm/internal/mongodb"
 	"pm/internal/mssql"
@@ -58,6 +59,9 @@ type UpOptions struct {
 	// SkipSetup leaves the setup commands out; ForceSetup runs them even
 	// when this list ran already.
 	SkipSetup, ForceSetup bool
+	// Site plans for this linked site (the panel's card), which must be
+	// linked to the folder; "" finds the folder's site.
+	Site string
 }
 
 // UpStep is one change the plan makes, in order.
@@ -70,8 +74,8 @@ type UpStep struct {
 // UpCommand is one command from the file the plan would run or hand to
 // the worker supervisor: shown in full before the question.
 type UpCommand struct {
-	Kind      string `json:"kind"`           // "setup" or "worker"
-	Name      string `json:"name,omitempty"` // a worker's name
+	Kind      string `json:"kind"`           // "setup", "worker" or "dev" (what the dev server runs)
+	Name      string `json:"name,omitempty"` // a worker's name; for "dev", what runs the command
 	Command   string `json:"command"`
 	AutoStart bool   `json:"autoStart,omitempty"`
 }
@@ -119,7 +123,9 @@ type upWork struct {
 	env     bool     // create .env from .env.example
 	envKeys []string // the keys it sets (for the step's detail)
 
-	setup bool
+	setup    bool
+	pauseDev bool // a running node site's dev server is paused for setup
+	finish   bool // the last up stopped before the end: Apply again
 
 	server         string // "", "fpm", "frankenphp", "octane" or "default"
 	octaneWorkers  int
@@ -128,8 +134,7 @@ type upWork struct {
 
 	addWorkers    []projectfile.Worker
 	updateWorkers []upWorkerChange
-	adoptWorkers  []upWorkerChange // hand-made workers that match the file's
-	removeWorkers []string         // ids
+	removeWorkers []string // ids
 }
 
 type upDB struct {
@@ -166,8 +171,14 @@ var (
 	upTrustCA = func(a *App) error { return caddy.TrustCA(a.Paths) }
 	// upRunCommand runs one setup command in the project with the site's
 	// environment, streaming its output; it returns the exit code.
+	// There is no time limit (an import may take an hour): Ctrl+C and the
+	// panel's Stop cancel ctx, which kills the command and its children.
 	upRunCommand = func(ctx context.Context, a *App, site, command string, out io.Writer) (int, error) {
-		return a.RunProjectCommand(ctx, site, command, func(p []byte) { out.Write(p) })
+		cmd, err := a.ProjectCommandCmd(site, command, false)
+		if err != nil {
+			return -1, err
+		}
+		return runProjectCmdFor(ctx, cmd, command, func(p []byte) { out.Write(p) }, 0)
 	}
 	// upServer puts the site on its server: "fpm", "frankenphp",
 	// "octane" (with workers and watch) or "default".
@@ -188,7 +199,65 @@ var (
 	// upActivateNode makes the first Node the default (junction, shims
 	// and the PATH block in the user's shell profile).
 	upActivateNode = func(a *App, version string) error { return a.ActivateNode(version) }
+	// upStopDev stops a site's dev server (paused for the setup commands).
+	upStopDev = devserver.Stop
+	// upServerUp checks that the site's own server (dev selects the dev
+	// server) is running after up started it: Apply only warns.
+	upServerUp = serverUp
+	// upForeignMySQL names another MySQL server holding Mullion's port
+	// ("" when the port is free or Mullion's own server holds it).
+	upForeignMySQL = ForeignMySQL
 )
+
+// serverUp is upServerUp: the site's FrankenPHP or dev server is running,
+// else an error with the last lines of its log.
+func serverUp(a *App, s config.Site, dev bool) error {
+	if dev {
+		if devserver.Running(a.Paths, s.Name) > 0 {
+			return nil
+		}
+		return fmt.Errorf("%s's dev server did not start — last log lines:\n%s", s.Name, devserver.LogTail(a.Paths, s.Name))
+	}
+	if frankenphp.Running(a.Paths, s.Name) {
+		return nil
+	}
+	return fmt.Errorf("%s's FrankenPHP server did not start — last log lines:\n%s", s.Name, fileTail(frankenphp.LogPath(a.Paths, s.Name), 20))
+}
+
+// fileTail is the last n lines of a log (at most 64 KB are read).
+func fileTail(path string, n int) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return "(no log)"
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err == nil && st.Size() > 64<<10 {
+		f.Seek(st.Size()-64<<10, io.SeekStart)
+	}
+	data, _ := io.ReadAll(io.LimitReader(f, 64<<10))
+	lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
+}
+
+// beforeSetupKey carries WithBeforeSetup's callback.
+type beforeSetupKey struct{}
+
+// WithBeforeSetup returns a context whose RunUp calls fn once, right
+// before the first setup command (after every install): the panel lets
+// other installs run from there on.
+func WithBeforeSetup(ctx context.Context, fn func()) context.Context {
+	return context.WithValue(ctx, beforeSetupKey{}, fn)
+}
+
+// BeforeSetup calls the context's WithBeforeSetup callback, if any.
+func BeforeSetup(ctx context.Context) {
+	if fn, ok := ctx.Value(beforeSetupKey{}).(func()); ok && fn != nil {
+		fn()
+	}
+}
 
 // upEngine is one database engine as `up` needs it.
 type upEngine struct {
@@ -201,6 +270,8 @@ type upEngine struct {
 	create    func(a *App, name string) error
 	env       func(a *App, name string) [][2]string
 	system    []string // names never used for a project
+	// foreign names another server holding the engine's port ("" = none).
+	foreign func(a *App) string
 }
 
 // upEngines are the engines by their mullion.yml name.
@@ -228,7 +299,8 @@ var upEngines = map[string]*upEngine{
 		env: func(a *App, name string) [][2]string {
 			return dbEnv("mysql", mysql.Port, name, "root", a.State.Config.MySQLPassword)
 		},
-		system: []string{"mysql", "information_schema", "performance_schema", "sys"},
+		system:  []string{"mysql", "information_schema", "performance_schema", "sys"},
+		foreign: func(a *App) string { return upForeignMySQL(a) },
 	},
 	"postgres": {
 		label:     "PostgreSQL",
@@ -587,9 +659,10 @@ func (a *App) PlanUp(dir string, opt UpOptions) (*UpPlan, error) {
 	note := func(format string, args ...any) { p.Notes = append(p.Notes, fmt.Sprintf(format, args...)) }
 
 	// ── the site ────────────────────────────────────────────────
-	want := ""
+	want, wantFrom := "", "the file says"
 	switch {
 	case opt.Name != "":
+		wantFrom = "--name says"
 		want = config.Slugify(opt.Name)
 		if !config.ValidDNSLabel(want) {
 			return nil, fmt.Errorf("%q can't be a site name (letters, digits and dashes)", opt.Name)
@@ -602,12 +675,21 @@ func (a *App) PlanUp(dir string, opt UpOptions) (*UpPlan, error) {
 			return nil, errors.New("the folder's name can't be a site name: set name in the file or pass --name")
 		}
 	}
-	site := a.upSiteFor(dir, want, f.Type)
+	var site *config.Site
+	if opt.Site != "" {
+		// The panel's card: this site, which must be the folder's.
+		site = a.State.FindSite(opt.Site)
+		if site == nil || !strings.EqualFold(filepath.Clean(site.Path), dir) {
+			return nil, fmt.Errorf("%s is not linked to %s", opt.Site, dir)
+		}
+	} else {
+		site = a.upSiteFor(dir, want, f.Type)
+	}
 	if site != nil {
 		p.Site = site.Name
 		w.kind = siteKindOf(*site)
-		if site.Name != want {
-			note("This folder is linked as %s already; it keeps that name (the file says %s).", site.Name, want)
+		if site.Name != want && opt.Site == "" {
+			note("This folder is linked as %s already; it keeps that name (%s %s).", site.Name, wantFrom, want)
 		}
 		if f.Type != "" && f.Type != w.kind {
 			note("%s stays a %s site (the file says %s); unlink and run up again to change it.", site.Name, w.kind, f.Type)
@@ -629,6 +711,10 @@ func (a *App) PlanUp(dir string, opt UpOptions) (*UpPlan, error) {
 	if site != nil {
 		cur = *site
 	}
+	// A site the last up linked or changed but did not finish is treated
+	// as new where it matters (Apply, HTTPS trust, default server, dev
+	// server).
+	fresh := w.newSite || cur.UpUnfinished
 
 	// Build folder: inside the project, whatever links it goes through.
 	if f.BuildDir != "" {
@@ -665,13 +751,20 @@ func (a *App) PlanUp(dir string, opt UpOptions) (*UpPlan, error) {
 		installed, ierr := phpver.FindInstalled(a.Paths, sel)
 		if ierr != nil {
 			w.installPHP = f.PHP
-			step("php", "Install PHP "+f.PHP, "")
+			detail := ""
+			if a.State.Config.GlobalPHP == "" {
+				detail = "it becomes the default PHP (the first one installed)"
+			}
+			step("php", "Install PHP "+f.PHP, detail)
 		}
 		if v := a.SiteVersion(cur); v == "" || !sel.Matches(v) {
 			w.pinPHP = f.PHP
 			label := f.PHP
 			if ierr == nil {
 				label = installed
+			}
+			if v != "" {
+				label = v + " → " + label
 			}
 			siteDetail = append(siteDetail, "PHP "+label)
 		}
@@ -686,7 +779,7 @@ func (a *App) PlanUp(dir string, opt UpOptions) (*UpPlan, error) {
 		installed, ierr := nodever.FindInstalled(a.Paths, f.Node)
 		if ierr != nil {
 			w.installNode = f.Node
-			step("node", "Install Node "+f.Node, "")
+			step("node", "Install Node "+f.Node, nodeDefaultNote(a, len(nodeVersions) == 0))
 		}
 		sel, _ := nodever.ParseSelector(f.Node)
 		curNode, cerr := nodever.FindInstalled(a.Paths, a.nodeArgFor(cur))
@@ -696,11 +789,18 @@ func (a *App) PlanUp(dir string, opt UpOptions) (*UpPlan, error) {
 			if ierr == nil {
 				label = installed
 			}
+			if cerr == nil {
+				label = curNode + " → " + label
+			}
 			siteDetail = append(siteDetail, "Node "+label)
 		}
 	} else if len(nodeVersions) == 0 && (w.kind == "node" || setupRuns && fileExists(filepath.Join(dir, "package.json"))) {
 		w.installNode = "lts"
-		step("node", "Install Node (the LTS release)", "the project has a package.json and no Node is installed")
+		d := "the project has a package.json and no Node is installed"
+		if n := nodeDefaultNote(a, true); n != "" {
+			d += "; " + n
+		}
+		step("node", "Install Node (the LTS release)", d)
 	}
 	if setupRuns && !fileExists(composerShimPath(a.Paths)) && setupUses(f.Setup, "composer") {
 		w.installComposer = true
@@ -725,7 +825,20 @@ func (a *App) PlanUp(dir string, opt UpOptions) (*UpPlan, error) {
 		sort.Strings(have)
 		if strings.Join(norm, ",") != strings.Join(have, ",") {
 			w.aliases = norm
-			siteDetail = append(siteDetail, "domains "+strings.Join(norm, ", "))
+			d := "domains: " + strings.Join(norm, ", ")
+			if len(norm) == 0 {
+				d = "domains: none"
+			}
+			var gone []string
+			for _, h := range have {
+				if !containsFold(norm, h) {
+					gone = append(gone, h)
+				}
+			}
+			if len(gone) > 0 {
+				d += " (removes " + strings.Join(gone, ", ") + ")"
+			}
+			siteDetail = append(siteDetail, d)
 		}
 		if containsFold(norm, "*") && !a.State.Config.WildcardDNS {
 			note("The * domain needs wildcard DNS to resolve: turn it on with `mullion dns on`.")
@@ -749,6 +862,10 @@ func (a *App) PlanUp(dir string, opt UpOptions) (*UpPlan, error) {
 		step("link", "Link "+dir+" as "+host, strings.Join(append(d, siteDetail...), "; "))
 	} else if len(siteDetail) > 0 {
 		step("site", "Update "+p.Site, strings.Join(siteDetail, "; "))
+	}
+	if cur.UpUnfinished && !w.newSite {
+		w.finish = true
+		step("finish", "Finish setting up "+p.Site, "the last mullion up stopped before the end")
 	}
 
 	// ── database ───────────────────────────────────────────────
@@ -778,20 +895,31 @@ func (a *App) PlanUp(dir string, opt UpOptions) (*UpPlan, error) {
 		case db.Version != "" && !versionCovers(db.Version, installed):
 			note("%s %s is installed; it is kept for all projects (the file asks for %s).", e.label, installed, db.Version)
 		}
+		if installed != "" && e.running() && e.foreign != nil {
+			if other := e.foreign(a); other != "" {
+				return nil, fmt.Errorf("another %s server (%s) is holding its port — Mullion won't use it: run `mullion mysql start` in a terminal, which offers to back it up before taking over", e.label, other)
+			}
+		}
+		exists := false
 		if installed != "" {
 			if !e.running() {
 				d.start, d.create = true, true
 				step("db-start", "Start "+e.label, "")
 			} else if dbs, err := e.databases(a); err != nil {
 				d.create = true
-				step("db-create", "Create the database "+name, "if it doesn't exist (the list could not be read: "+printable(err.Error())+")")
+				step("db-create", "Create the database "+name, "if it doesn't exist; otherwise the existing one is used (the list could not be read: "+printable(err.Error())+")")
 			} else if !containsFold(dbs, name) {
 				d.create = true
 				step("db-create", "Create the database "+name, "")
+			} else {
+				exists = true
 			}
 		}
 		if d.create && (d.install || d.start) {
-			step("db-create", "Create the database "+name, "if it doesn't exist")
+			step("db-create", "Create the database "+name, "if it doesn't exist; otherwise the existing one is used")
+		}
+		if exists && (w.newSite || !envPresent(dir)) {
+			note("The database %s exists already in %s: this project will use it, and its setup commands can change its data.", name, e.label)
 		}
 		if d.install || d.start || d.create {
 			w.db = d
@@ -829,7 +957,11 @@ func (a *App) PlanUp(dir string, opt UpOptions) (*UpPlan, error) {
 		case err == nil:
 			w.env = true
 			for _, kv := range envWant {
-				w.envKeys = append(w.envKeys, kv[0])
+				if isSecretKey(kv[0]) {
+					w.envKeys = append(w.envKeys, kv[0]+" (not shown)")
+				} else {
+					w.envKeys = append(w.envKeys, kv[0]+"="+kv[1])
+				}
 			}
 			if laravelProject(dir) && strings.TrimSpace(redis.ParseEnv(string(data))["APP_KEY"]) == "" {
 				w.envKeys = append(w.envKeys, "APP_KEY (new)")
@@ -872,6 +1004,12 @@ func (a *App) PlanUp(dir string, opt UpOptions) (*UpPlan, error) {
 			}
 		case setupRuns:
 			w.setup = true
+			// A node site linked first runs its dev server (which installs
+			// dependencies too): paused while the setup commands run.
+			if w.kind == "node" && !w.newSite && cur.Mode != "build" && !cur.DevPaused {
+				w.pauseDev = true
+				step("dev-pause", "Pause the dev server", "the setup commands change its dependencies")
+			}
 			detail := ""
 			if site != nil && site.SetupHash != "" && !approved {
 				detail = "the list changed since it last ran"
@@ -922,7 +1060,7 @@ func (a *App) PlanUp(dir string, opt UpOptions) (*UpPlan, error) {
 					fmt.Sprintf("%d workers, %s; after the setup commands", w.octaneWorkers, watch))
 			}
 		case "":
-			if w.newSite && a.State.Config.DefaultServer == frankenServer {
+			if fresh && !onFranken && a.State.Config.DefaultServer == frankenServer {
 				w.server = "default"
 				step("server", "Run "+p.Site+" on FrankenPHP (your default server)", "after the setup commands")
 			}
@@ -930,27 +1068,43 @@ func (a *App) PlanUp(dir string, opt UpOptions) (*UpPlan, error) {
 	} else if f.Server != "" {
 		note("server is for PHP sites; %s is a %s site.", p.Site, w.kind)
 	}
-	if w.kind == "node" && cur.Mode != "build" && (w.newSite || (cur.DevPaused && w.setup && cur.SetupHash == "")) {
+	if w.kind == "node" && cur.Mode != "build" && (w.newSite || w.pauseDev || fresh && cur.DevPaused) {
 		w.startDevServer = true
 		step("dev", "Start the dev server", "after the setup commands")
+		// What it runs comes from the repository too: shown, and hashed.
+		if data, err := readProjectText(dir, "package.json", maxProjectText); err != nil {
+			note("The dev server can't be shown: %s.", printable(err.Error()))
+		} else if pm, script, text, err := devserver.Runner(dir, data); err != nil {
+			note("The dev server can't start: %s.", printable(err.Error()))
+		} else {
+			if !fileExists(filepath.Join(dir, "node_modules")) {
+				p.Commands = append(p.Commands, UpCommand{Kind: "dev", Name: "when node_modules is missing", Command: pm + " install"})
+			}
+			p.Commands = append(p.Commands, UpCommand{Kind: "dev", Name: pm + " run " + script, Command: text})
+		}
+		if f.Node == "" && cur.Node == "" {
+			if arg := a.nodeArgFor(cur); arg != "" && arg != a.State.Config.GlobalNode {
+				if _, err := nodever.FindInstalled(a.Paths, arg); err != nil {
+					note("The project's .nvmrc asks for Node %s: it is downloaded when the dev server starts.", printable(arg))
+				}
+			}
+		}
 	}
 
 	// ── workers ────────────────────────────────────────────────
 	inFile := map[string]bool{}
-	adopted := map[string]bool{}
 	for _, fw := range f.Workers {
 		inFile[strings.ToLower(fw.Name)] = true
-		// The file's worker is the marked one of the same name; else a
-		// hand-made one with the same command is adopted (same name
-		// first), so a worker `mullion init` wrote is not added twice.
+		// The file's worker is the marked one of the same name. A worker
+		// added by hand is never touched: one with the same command makes
+		// the file's redundant, so it is not added beside it.
 		var marked, same *config.Worker
 		for i := range cur.Workers {
 			cw := &cur.Workers[i]
 			switch {
 			case cw.FromFile && marked == nil && strings.EqualFold(cw.Name, fw.Name):
 				marked = cw
-			case !cw.FromFile && cw.Command == fw.Command && !adopted[cw.ID] &&
-				(same == nil || strings.EqualFold(cw.Name, fw.Name) && !strings.EqualFold(same.Name, fw.Name)):
+			case !cw.FromFile && cw.Command == fw.Command && same == nil:
 				same = cw
 			}
 		}
@@ -963,17 +1117,7 @@ func (a *App) PlanUp(dir string, opt UpOptions) (*UpPlan, error) {
 				p.Commands = append(p.Commands, cmd)
 			}
 		case same != nil:
-			adopted[same.ID] = true
-			w.adoptWorkers = append(w.adoptWorkers, upWorkerChange{id: same.ID, w: fw})
-			title := "Worker " + fw.Name + " exists already"
-			if same.Name != fw.Name {
-				title = "Worker " + same.Name + " exists already; it is renamed " + fw.Name
-			}
-			step("worker", title, "it follows mullion.yml from now on")
-			if same.AutoStart != fw.AutoStart {
-				w.updateWorkers = append(w.updateWorkers, upWorkerChange{id: same.ID, w: fw})
-				p.Commands = append(p.Commands, cmd)
-			}
+			note("Worker %q from the file is not added: your worker %q runs the same command (it is left as it is).", fw.Name, same.Name)
 		default:
 			w.addWorkers = append(w.addWorkers, fw)
 			auto := ""
@@ -995,13 +1139,29 @@ func (a *App) PlanUp(dir string, opt UpOptions) (*UpPlan, error) {
 	return p, nil
 }
 
+// setupUses reports whether any setup command runs tool, wherever it
+// stands in the command (`cd api && composer install`).
 func setupUses(cmds []string, tool string) bool {
 	for _, c := range cmds {
-		if first, _, _ := strings.Cut(strings.TrimSpace(c), " "); strings.EqualFold(first, tool) {
-			return true
+		words := strings.FieldsFunc(c, func(r rune) bool {
+			return unicode.IsSpace(r) || strings.ContainsRune("&|;()<>`$\"'", r)
+		})
+		for _, w := range words {
+			if strings.EqualFold(w, tool) {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+// nodeDefaultNote says what installing the first Node changes besides
+// installing it.
+func nodeDefaultNote(a *App, first bool) string {
+	if !first || a.State.Config.GlobalNode != "" {
+		return ""
+	}
+	return "it becomes the default Node, and Mullion's PATH block is added to your shell profile"
 }
 
 // upHash covers the file's bytes and the plan shown, each part tagged
@@ -1186,10 +1346,19 @@ func (a *App) RunUp(ctx context.Context, p *UpPlan, out io.Writer, progress func
 		}
 		s.BuildDir, changed = w.buildDir, true
 	}
+	if w.finish {
+		// The last up stopped before the end: Apply (and trust) again.
+		changed, turnedSecure = true, s.Secure
+	}
 	if changed {
-		if !w.newSite {
+		if !w.newSite && !w.finish {
 			say("Updating " + p.Site + "…")
+		} else if w.finish {
+			say("Finishing " + p.Site + "…")
 		}
+		// Marked until the very end, so a run that stops is finished by
+		// the next one.
+		s.UpUnfinished = true
 		if err := a.State.Save(); err != nil {
 			return err
 		}
@@ -1295,6 +1464,46 @@ func (a *App) RunUp(ctx context.Context, p *UpPlan, out io.Writer, progress func
 
 	// 6. Setup commands, in order, stopping at the first failure.
 	if w.setup {
+		// A running dev server is paused first (saved, so the agent
+		// doesn't wake it), and started again in step 7.
+		restore := func() {}
+		if w.pauseDev {
+			if err := reload(); err != nil {
+				return err
+			}
+			s, err := site()
+			if err != nil {
+				return err
+			}
+			if !s.DevPaused {
+				say("Pausing the dev server for the setup commands…")
+				wasUnfinished := s.UpUnfinished
+				s.DevPaused, s.UpUnfinished = true, true
+				if err := a.State.Save(); err != nil {
+					return err
+				}
+				upStopDev(a.Paths, s.Name)
+				// When no setup command got to run, the user's earlier
+				// state comes back.
+				restore = func() {
+					if a.reloadState() != nil {
+						return
+					}
+					if s := a.upSite(p); s != nil && s.DevPaused {
+						s.DevPaused, s.UpUnfinished = false, wasUnfinished
+						if a.State.Save() == nil {
+							a.Progress = progress
+							_ = upApply(a)
+						}
+					}
+				}
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			restore()
+			return err
+		}
+		BeforeSetup(ctx)
 		for i, c := range f.Setup {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -1343,6 +1552,18 @@ func (a *App) RunUp(ctx context.Context, p *UpPlan, out io.Writer, progress func
 		if err := upServer(ctx, a, p.Site, w.server, w.octaneWorkers, w.octaneWatch, progress); err != nil {
 			return err
 		}
+		// Apply only warns when a server doesn't come up: check this
+		// site's own (other sites' warnings don't fail the run).
+		if err := reload(); err != nil {
+			return err
+		}
+		if s, err := site(); err != nil {
+			return err
+		} else if s.OnFranken() {
+			if err := upServerUp(a, *s, false); err != nil {
+				return err
+			}
+		}
 	}
 	if w.startDevServer {
 		if err := reload(); err != nil {
@@ -1362,15 +1583,28 @@ func (a *App) RunUp(ctx context.Context, p *UpPlan, out io.Writer, progress func
 			if err := upApply(a); err != nil {
 				return err
 			}
+			if err := reload(); err != nil {
+				return err
+			}
+			if s, err := site(); err == nil && !s.DevPaused {
+				if err := upServerUp(a, *s, true); err != nil {
+					return err
+				}
+			}
 		}
 	}
 
 	// 8. Workers, now that the project can run them.
-	if len(w.addWorkers)+len(w.updateWorkers)+len(w.adoptWorkers)+len(w.removeWorkers) > 0 {
+	if len(w.addWorkers)+len(w.updateWorkers)+len(w.removeWorkers) > 0 {
 		if err := reload(); err != nil {
 			return err
 		}
 		if err := a.upWorkers(p, say); err != nil {
+			return err
+		}
+		// Starting workers took a while: read the state again before the
+		// Apply saves it.
+		if err := reload(); err != nil {
 			return err
 		}
 		a.Progress = progress
@@ -1378,11 +1612,20 @@ func (a *App) RunUp(ctx context.Context, p *UpPlan, out io.Writer, progress func
 			return err
 		}
 	}
+
+	// Done: the site is no longer unfinished.
+	if err := a.reloadState(); err != nil {
+		return err
+	}
+	if s := a.upSite(p); s != nil && s.UpUnfinished {
+		s.UpUnfinished = false
+		return a.State.Save()
+	}
 	return nil
 }
 
-// upWorkers adds, updates and removes the file's workers. Hand-made
-// workers are never touched (an adopted one only gets the mark).
+// upWorkers adds, updates and removes the file's workers. Workers added
+// by hand are never touched.
 func (a *App) upWorkers(p *UpPlan, say func(string)) error {
 	w := p.work
 	s := a.upSite(p)
@@ -1398,11 +1641,6 @@ func (a *App) upWorkers(p *UpPlan, say func(string)) error {
 		return -1
 	}
 	var restart []config.Worker
-	for _, ad := range w.adoptWorkers {
-		if i := idx(ad.id); i >= 0 {
-			s.Workers[i].FromFile, s.Workers[i].Name = true, ad.w.Name
-		}
-	}
 	for _, ch := range w.updateWorkers {
 		i := idx(ch.id)
 		if i < 0 {

@@ -858,7 +858,7 @@ func registerProjectFile(api apiRegistrar) {
 		Site string `json:"site"`
 	}
 	planFor := func(a *app.App, s *config.Site) (*app.UpPlan, error) {
-		return a.PlanUp(s.Path, app.UpOptions{})
+		return a.PlanUp(s.Path, app.UpOptions{Site: s.Name})
 	}
 	api("/api/project/file/status", func(a *app.App, r *http.Request) (any, error) {
 		var in siteReq
@@ -982,10 +982,14 @@ func registerProjectFile(api apiRegistrar) {
 			return nil, errors.New("another install is already in progress — wait for it to finish and try again")
 		}
 		id := startCancellable(func(ctx context.Context, setStatus func(string), appendLog func([]byte)) (any, error) {
-			defer jobs.installMu.Unlock()
+			// Held for the installs only: other installs may run while the
+			// setup commands do (they can take an hour).
+			var once sync.Once
+			unlock := func() { once.Do(jobs.installMu.Unlock) }
+			defer unlock()
 			defer releasePackageOp(in.Site)
 			setStatus("Applying " + p.File + "…")
-			return nil, projectUpRun(ctx, a, p, outputWriter(appendLog), setStatus)
+			return nil, projectUpRun(app.WithBeforeSetup(ctx, unlock), a, p, outputWriter(appendLog), setStatus)
 		})
 		projectFileRuns.Lock()
 		projectFileRuns.m[s.Name] = id

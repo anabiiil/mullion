@@ -209,6 +209,10 @@ type Site struct {
 	// user approved and `mullion up` ran to the end
 	// (projectfile.File.CommandsHash); the same list is not run again.
 	SetupHash string `json:"setupHash,omitempty"`
+	// UpUnfinished marks a site `mullion up` linked or changed but did
+	// not finish (a step failed): the next up finishes it (Apply, HTTPS
+	// trust, the default server, the dev server).
+	UpUnfinished bool `json:"upUnfinished,omitempty"`
 }
 
 // Franken configures a site's own FrankenPHP server.

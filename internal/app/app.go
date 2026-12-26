@@ -408,6 +408,11 @@ func SwitchDatabase(ctx context.Context, a *App, version string, migrate bool) (
 	if err := mysql.Install(ctx, a.Paths, version); err != nil {
 		return "", err
 	}
+	// The download took minutes: read what others saved meanwhile (the
+	// caller's state must be saved already).
+	if err := a.reloadState(); err != nil {
+		return "", err
+	}
 
 	prev := a.State.Config.MySQL
 	switching := prev != "" && prev != version
@@ -459,6 +464,10 @@ func SwitchDatabase(ctx context.Context, a *App, version string, migrate bool) (
 		fmt.Println("Old data directory kept at", backup)
 	}
 
+	// The export and the stop can take minutes too.
+	if err := a.reloadState(); err != nil {
+		return backupDir, err
+	}
 	a.State.Config.MySQL = version
 	if err := a.State.Save(); err != nil {
 		return backupDir, err

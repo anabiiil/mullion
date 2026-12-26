@@ -264,3 +264,65 @@ func TestProjectFileStatusNamesTheRunningApply(t *testing.T) {
 		t.Errorf("a finished job is still named: %q", st.Job)
 	}
 }
+
+// M6: other installs may run while the setup commands do; M2: the card
+// plans for its own site when two share a folder.
+func TestProjectFileApplyLetsInstallsRunDuringSetup(t *testing.T) {
+	dir, srv, _ := projectFileSandbox(t)
+	if err := os.WriteFile(filepath.Join(dir, "mullion.yml"), []byte("version: 1\nsetup:\n  - echo hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a, err := app.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.State.AddSite(config.Site{Name: "shop-admin", Path: dir, Kind: "php"})
+	if err := a.State.Save(); err != nil {
+		t.Fatal(err)
+	}
+	var st struct {
+		Plan *app.UpPlan `json:"plan"`
+	}
+	postJSON(t, srv, "/api/project/file/status", map[string]string{"site": "shop-admin"}, &st)
+	if st.Plan == nil || st.Plan.Site != "shop-admin" {
+		t.Fatalf("plan for %+v", st.Plan)
+	}
+	free := make(chan bool, 1)
+	projectUpRun = func(ctx context.Context, a *app.App, p *app.UpPlan, out io.Writer, progress func(string)) error {
+		if jobs.installMu.TryLock() {
+			jobs.installMu.Unlock()
+			t.Error("installMu not held before setup")
+		}
+		app.BeforeSetup(ctx)
+		ok := jobs.installMu.TryLock()
+		if ok {
+			jobs.installMu.Unlock()
+		}
+		free <- ok
+		return nil
+	}
+	var res struct{ Job string }
+	if ok, msg := postJSON(t, srv, "/api/project/file/apply", map[string]string{"site": "shop-admin", "hash": st.Plan.Hash}, &res); !ok {
+		t.Fatal(msg)
+	}
+	select {
+	case ok := <-free:
+		if !ok {
+			t.Error("installMu still held during setup")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("job did not run")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if s, ok := jobs.get(res.Job); ok && s.Done {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !jobs.installMu.TryLock() {
+		t.Error("installMu not released at the end")
+	} else {
+		jobs.installMu.Unlock()
+	}
+}

@@ -161,6 +161,9 @@ func (a *App) ExportProjectFileWith(name string, opt ExportOptions) (f *projectf
 				continue
 			}
 		}
+		if wname != label {
+			note("Worker %q is written as %q (names in the file are unique and plain text); it is renamed on this machine too.", shown, wname)
+		}
 		taken = append(taken, wname)
 		f.Workers = append(f.Workers, projectfile.Worker{Name: wname, Command: w.Command, AutoStart: w.AutoStart})
 	}

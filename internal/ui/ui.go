@@ -40,9 +40,7 @@ import (
 	"pm/internal/pgadmin"
 	"pm/internal/phpmyadmin"
 	"pm/internal/phpver"
-	"pm/internal/pmdir"
 	"pm/internal/postgres"
-	"pm/internal/sysproc"
 	"pm/internal/version"
 )
 
@@ -523,8 +521,7 @@ func newMux(token string) *http.ServeMux {
 		// port means every connection hits the WRONG server. Its data
 		// deserves the backup flow, which needs a terminal — never
 		// replace it silently from a button.
-		if mysql.Running() && len(sysproc.ProcessesUnder(a.Paths.Home, pmdir.ExeName("mysqld"))) == 0 {
-			_, name := sysproc.PortOwner(mysql.Port)
+		if name := app.ForeignMySQL(a); name != "" {
 			return nil, fmt.Errorf("another MySQL server (%s) is holding port %d — run `mullion mysql start` in a terminal: it offers to back up that server's databases before taking over", name, mysql.Port)
 		}
 		if err := mysql.EnsureInitialized(a.Paths, v); err != nil {
