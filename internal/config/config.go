@@ -216,9 +216,34 @@ type Franken struct {
 	Tag string `json:"tag"`
 	// Worker runs Laravel Octane's FrankenPHP worker mode.
 	Worker bool `json:"worker,omitempty"`
+	// Workers is how many workers worker mode runs (0 =
+	// DefaultOctaneWorkers). NoWatch turns the auto reload off: Octane's
+	// --watch is on unless it is set. Both are kept while worker mode is
+	// off, so turning it back on finds the same settings.
+	Workers int  `json:"workers,omitempty"`
+	NoWatch bool `json:"noWatch,omitempty"`
 	// Port is the stable loopback port of the site's server.
 	Port int `json:"port"`
 }
+
+// DefaultOctaneWorkers is the worker count of a site that has none set:
+// Octane's own "auto" is twice the CPU cores, too much memory for a
+// laptop with many sites. MaxOctaneWorkers is the most a site may ask for.
+const (
+	DefaultOctaneWorkers = 2
+	MaxOctaneWorkers     = 64
+)
+
+// WorkerCount is the number of workers worker mode starts.
+func (f Franken) WorkerCount() int {
+	if f.Workers <= 0 {
+		return DefaultOctaneWorkers
+	}
+	return f.Workers
+}
+
+// AutoReload reports whether the site wants Octane's --watch.
+func (f Franken) AutoReload() bool { return !f.NoWatch }
 
 // OnFranken reports whether the PHP site runs on its own FrankenPHP
 // server instead of the shared php-fpm.

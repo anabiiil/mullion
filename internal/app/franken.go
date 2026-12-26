@@ -2,11 +2,9 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -723,6 +721,8 @@ func (a *App) EnsureFrankenServers() map[string]int {
 			Site:       a.frankenSiteConf(s),
 			ProjectDir: s.Path,
 			Worker:     s.Franken.Worker,
+			Workers:    s.Franken.WorkerCount(),
+			Watch:      octaneWatching(s, readComposerLock(s.Path)),
 		})
 		if err != nil {
 			fmt.Printf("warning: %s: %v\n", s.Name, err)
@@ -733,41 +733,22 @@ func (a *App) EnsureFrankenServers() map[string]int {
 	return ports
 }
 
-// octaneInstalled reports whether the project's composer.lock lists
-// laravel/octane.
-func octaneInstalled(dir string) bool {
-	data, err := os.ReadFile(filepath.Join(dir, "composer.lock"))
-	if err != nil {
-		return false
-	}
-	var lock struct {
-		Packages    []struct{ Name string } `json:"packages"`
-		PackagesDev []struct{ Name string } `json:"packages-dev"`
-	}
-	if json.Unmarshal(data, &lock) != nil {
-		return false
-	}
-	for _, p := range append(lock.Packages, lock.PackagesDev...) {
-		if strings.EqualFold(p.Name, "laravel/octane") {
-			return true
-		}
-	}
-	return false
-}
-
 // FrankenInfo is a site's server choice and its FrankenPHP state.
 type FrankenInfo struct {
 	// Server is "fpm" or "frankenphp".
-	Server          string   `json:"server"`
-	Worker          bool     `json:"worker"`
-	OctaneInstalled bool     `json:"octaneInstalled"`
-	Running         bool     `json:"running"`
-	Tag             string   `json:"tag,omitempty"`
-	PHPVersion      string   `json:"phpVersion,omitempty"`
-	Branch          string   `json:"branch,omitempty"`
-	Log             string   `json:"log,omitempty"`
-	Installed       []string `json:"installed"`
-	Port            int      `json:"port,omitempty"`
+	Server          string `json:"server"`
+	Worker          bool   `json:"worker"`
+	OctaneInstalled bool   `json:"octaneInstalled"`
+	// Octane is the site's Laravel Octane state (workers, auto reload,
+	// versions, whether it can be installed).
+	Octane     OctaneInfo `json:"octane"`
+	Running    bool       `json:"running"`
+	Tag        string     `json:"tag,omitempty"`
+	PHPVersion string     `json:"phpVersion,omitempty"`
+	Branch     string     `json:"branch,omitempty"`
+	Log        string     `json:"log,omitempty"`
+	Installed  []string   `json:"installed"`
+	Port       int        `json:"port,omitempty"`
 }
 
 // FrankenInfo describes which server runs a site and, on FrankenPHP,
@@ -780,6 +761,7 @@ func (a *App) FrankenInfo(name string) (FrankenInfo, error) {
 	info := FrankenInfo{
 		Server:          "fpm",
 		OctaneInstalled: octaneInstalled(site.Path),
+		Octane:          a.octaneInfo(*site),
 		Installed:       frankenphp.Installed(a.Paths),
 	}
 	if info.Installed == nil {
