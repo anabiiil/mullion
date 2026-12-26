@@ -2,12 +2,12 @@ package ui
 
 import (
 	"context"
-	"os/exec"
 	"errors"
 	"fmt"
 	"io"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
