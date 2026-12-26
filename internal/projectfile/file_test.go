@@ -106,10 +106,14 @@ func TestFindSymlinks(t *testing.T) {
 	}
 	assertPrintable(t, err.Error(), false)
 	os.Remove(link)
-	if err := os.Symlink(filepath.Join(outside, "evil\x1b[2J\u202e.yml"), link); err != nil {
+	evil := filepath.Join(outside, "evil\x1b[2J\u202e.yml")
+	if runtime.GOOS == "windows" {
+		evil = filepath.Join(outside, "evil\u202e.yml") // file names can't hold control characters there
+	}
+	if err := os.Symlink(evil, link); err != nil {
 		t.Fatal(err)
 	}
-	write(t, filepath.Join(outside, "evil\x1b[2J\u202e.yml"), "version: 1\n")
+	write(t, evil, "version: 1\n")
 	_, err = Find(dir)
 	if err == nil || !strings.Contains(err.Error(), "outside") {
 		t.Fatalf("hostile link out of the project: %v", err)
