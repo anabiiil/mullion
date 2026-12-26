@@ -38,6 +38,9 @@ import (
 // `mullion php uninstall`'s checks). Its php-fpm/php-cgi worker is
 // stopped first so the files can always be removed cleanly.
 func (a *App) UninstallPhp(version string) error {
+	if site := UpBusy(a.Paths); site != "" {
+		return errUpBusy(site, "uninstall PHP")
+	}
 	sel, err := phpver.ParseSelector(version)
 	if err != nil {
 		return err
@@ -68,6 +71,9 @@ func (a *App) UninstallPhp(version string) error {
 // the global default or a site is pinned to it (mirrors
 // `mullion node uninstall`'s checks).
 func (a *App) UninstallNode(version string) error {
+	if site := UpBusy(a.Paths); site != "" {
+		return errUpBusy(site, "uninstall Node")
+	}
 	full, err := nodever.FindInstalled(a.Paths, version)
 	if err != nil {
 		return err
@@ -387,7 +393,7 @@ func (a *App) Doctor(ctx context.Context) []DoctorCheck {
 		checks = append(checks, DoctorCheck{Name: "php " + v, Status: doctorStatus(runningFcgi)})
 	}
 	if v := a.State.Config.MySQL; v != "" {
-		foreign := mysql.Running() && len(sysproc.ProcessesUnder(a.Paths.Home, pmdir.ExeName("mysqld"))) == 0
+		foreign := mysql.Running() && !MullionMySQLRunning(a.Paths)
 		switch {
 		case foreign:
 			checks = append(checks, DoctorCheck{Name: "mysql " + v, Status: DoctorFail,

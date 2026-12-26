@@ -208,8 +208,8 @@ func (a *App) nodeArgFor(s config.Site) string {
 	if s.Node != "" {
 		return s.Node
 	}
-	// From the repository: a regular file inside the project, bounded.
-	if data, err := readProjectText(s.Path, ".nvmrc", maxNvmrc); err == nil {
+	// From the repository: a regular file, bounded.
+	if data, err := readBoundedFile(filepath.Join(s.Path, ".nvmrc"), maxNvmrc); err == nil {
 		if v := strings.TrimSpace(string(data)); v != "" {
 			return v
 		}

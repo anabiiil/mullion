@@ -204,6 +204,8 @@ var (
 	// upServerUp checks that the site's own server (dev selects the dev
 	// server) is running after up started it: Apply only warns.
 	upServerUp = serverUp
+	// upWorkerUp reports whether a worker runs.
+	upWorkerUp = func(a *App, s config.Site, w config.Worker) bool { return workers.Running(a.Paths, s.Name, w.ID) }
 	// upForeignMySQL names another MySQL server holding Mullion's port
 	// ("" when the port is free or Mullion's own server holds it).
 	upForeignMySQL = ForeignMySQL
@@ -711,10 +713,10 @@ func (a *App) PlanUp(dir string, opt UpOptions) (*UpPlan, error) {
 	if site != nil {
 		cur = *site
 	}
-	// A site the last up linked or changed but did not finish is treated
-	// as new where it matters (Apply, HTTPS trust, default server, dev
-	// server).
-	fresh := w.newSite || cur.UpUnfinished
+	// A site the last up changed but did not finish carries its mark,
+	// which says what that up did: only that is acted on again.
+	mark := cur.UpMark
+	created := w.newSite || mark != nil && mark.Created
 
 	// Build folder: inside the project, whatever links it goes through.
 	if f.BuildDir != "" {
@@ -863,7 +865,7 @@ func (a *App) PlanUp(dir string, opt UpOptions) (*UpPlan, error) {
 	} else if len(siteDetail) > 0 {
 		step("site", "Update "+p.Site, strings.Join(siteDetail, "; "))
 	}
-	if cur.UpUnfinished && !w.newSite {
+	if mark != nil && !w.newSite {
 		w.finish = true
 		step("finish", "Finish setting up "+p.Site, "the last mullion up stopped before the end")
 	}
@@ -895,7 +897,7 @@ func (a *App) PlanUp(dir string, opt UpOptions) (*UpPlan, error) {
 		case db.Version != "" && !versionCovers(db.Version, installed):
 			note("%s %s is installed; it is kept for all projects (the file asks for %s).", e.label, installed, db.Version)
 		}
-		if installed != "" && e.running() && e.foreign != nil {
+		if e.foreign != nil && e.running() {
 			if other := e.foreign(a); other != "" {
 				return nil, fmt.Errorf("another %s server (%s) is holding its port — Mullion won't use it: run `mullion mysql start` in a terminal, which offers to back it up before taking over", e.label, other)
 			}
@@ -1006,7 +1008,7 @@ func (a *App) PlanUp(dir string, opt UpOptions) (*UpPlan, error) {
 			w.setup = true
 			// A node site linked first runs its dev server (which installs
 			// dependencies too): paused while the setup commands run.
-			if w.kind == "node" && !w.newSite && cur.Mode != "build" && !cur.DevPaused {
+			if w.kind == "node" && !w.newSite && cur.Mode != "build" {
 				w.pauseDev = true
 				step("dev-pause", "Pause the dev server", "the setup commands change its dependencies")
 			}
@@ -1060,7 +1062,7 @@ func (a *App) PlanUp(dir string, opt UpOptions) (*UpPlan, error) {
 					fmt.Sprintf("%d workers, %s; after the setup commands", w.octaneWorkers, watch))
 			}
 		case "":
-			if fresh && !onFranken && a.State.Config.DefaultServer == frankenServer {
+			if created && !onFranken && a.State.Config.DefaultServer == frankenServer {
 				w.server = "default"
 				step("server", "Run "+p.Site+" on FrankenPHP (your default server)", "after the setup commands")
 			}
@@ -1068,19 +1070,29 @@ func (a *App) PlanUp(dir string, opt UpOptions) (*UpPlan, error) {
 	} else if f.Server != "" {
 		note("server is for PHP sites; %s is a %s site.", p.Site, w.kind)
 	}
-	if w.kind == "node" && cur.Mode != "build" && (w.newSite || w.pauseDev || fresh && cur.DevPaused) {
+	if w.kind == "node" && cur.Mode != "build" && (w.newSite || w.pauseDev || mark != nil && (mark.Created || mark.PausedDev) && cur.DevPaused) {
 		w.startDevServer = true
 		step("dev", "Start the dev server", "after the setup commands")
-		// What it runs comes from the repository too: shown, and hashed.
-		if data, err := readProjectText(dir, "package.json", maxProjectText); err != nil {
-			note("The dev server can't be shown: %s.", printable(err.Error()))
-		} else if pm, script, text, err := devserver.Runner(dir, data); err != nil {
-			note("The dev server can't start: %s.", printable(err.Error()))
-		} else {
-			if !fileExists(filepath.Join(dir, "node_modules")) {
-				p.Commands = append(p.Commands, UpCommand{Kind: "dev", Name: "when node_modules is missing", Command: pm + " install"})
+		// What it runs comes from the repository too: shown in full (read
+		// the way the dev server reads it), escaped like the file's own
+		// commands, and hashed. What can't be shown isn't run.
+		data, err := devserver.ReadPackageJSON(dir)
+		if err != nil {
+			return nil, fmt.Errorf("the dev server can't be shown: %s", printable(err.Error()))
+		}
+		pm, script, chain, err := devserver.Runner(dir, data)
+		if err != nil {
+			return nil, fmt.Errorf("the dev server can't start: %s", printable(err.Error()))
+		}
+		if !fileExists(filepath.Join(dir, "node_modules")) {
+			p.Commands = append(p.Commands, UpCommand{Kind: "dev", Name: "when node_modules is missing", Command: pm + " install"})
+		}
+		for _, sc := range chain {
+			name := pm + " run " + script
+			if sc.Name != script {
+				name = projectfile.Escape(sc.Name) + ", which " + pm + " run " + script + " runs too"
 			}
-			p.Commands = append(p.Commands, UpCommand{Kind: "dev", Name: pm + " run " + script, Command: text})
+			p.Commands = append(p.Commands, UpCommand{Kind: "dev", Name: name, Command: projectfile.Escape(sc.Text)})
 		}
 		if f.Node == "" && cur.Node == "" {
 			if arg := a.nodeArgFor(cur); arg != "" && arg != a.State.Config.GlobalNode {
@@ -1203,6 +1215,22 @@ func (a *App) RunUp(ctx context.Context, p *UpPlan, out io.Writer, progress func
 	if p == nil || p.f == nil {
 		return errors.New("no plan to run")
 	}
+	// The "up running" record keeps the agent, other Applies and runtime
+	// removals away from the site until up ends, however it ends.
+	if err := a.beginUp(p.Site); err != nil {
+		return err
+	}
+	defer a.endUp(p.Site)
+	stopped := false // the dev server was stopped: re-point the domain on failure
+	err := a.runUp(ctx, p, out, progress, &stopped)
+	if err != nil && stopped && a.reloadState() == nil {
+		a.Progress = progress
+		_ = upApply(a)
+	}
+	return err
+}
+
+func (a *App) runUp(ctx context.Context, p *UpPlan, out io.Writer, progress func(string), stopped *bool) error {
 	if out == nil {
 		out = io.Discard
 	}
@@ -1231,6 +1259,14 @@ func (a *App) RunUp(ctx context.Context, p *UpPlan, out io.Writer, progress func
 	}
 	if err := reload(); err != nil {
 		return err
+	}
+	// An existing site is marked before the first change, so a run that
+	// stops is finished by the next one.
+	if s := a.upSite(p); s != nil && s.UpMark == nil && !p.Empty() {
+		s.UpMark = &config.UpMark{}
+		if err := a.State.Save(); err != nil {
+			return err
+		}
 	}
 
 	// 1. Runtimes.
@@ -1297,7 +1333,7 @@ func (a *App) RunUp(ctx context.Context, p *UpPlan, out io.Writer, progress func
 				return fmt.Errorf("the name %s was taken meanwhile by %s — run up again", p.Site, other.Path)
 			}
 			say("Linking " + p.Dir + " as " + p.Site + "." + a.State.Config.TLD + "…")
-			ns := config.Site{Name: p.Site, Path: p.Dir, Kind: w.kind, BuildDir: w.buildDir}
+			ns := config.Site{Name: p.Site, Path: p.Dir, Kind: w.kind, BuildDir: w.buildDir, UpMark: &config.UpMark{Created: true}}
 			if w.kind == "node" {
 				ns.DevPort = devserver.AssignPort(a.State.Sites)
 				ns.DevPaused = true // until the setup commands are done
@@ -1356,9 +1392,6 @@ func (a *App) RunUp(ctx context.Context, p *UpPlan, out io.Writer, progress func
 		} else if w.finish {
 			say("Finishing " + p.Site + "…")
 		}
-		// Marked until the very end, so a run that stops is finished by
-		// the next one.
-		s.UpUnfinished = true
 		if err := a.State.Save(); err != nil {
 			return err
 		}
@@ -1394,6 +1427,13 @@ func (a *App) RunUp(ctx context.Context, p *UpPlan, out io.Writer, progress func
 		}
 		if e.installed(a) == "" {
 			return fmt.Errorf("%s is not installed", e.label)
+		}
+		// Checked again right before use: another server may have taken
+		// the port since the plan (then Start returns at once).
+		if e.foreign != nil && e.running() {
+			if other := e.foreign(a); other != "" {
+				return fmt.Errorf("another %s server (%s) is holding its port — Mullion won't use it", e.label, other)
+			}
 		}
 		if !e.running() {
 			say("Starting " + e.label + "…")
@@ -1464,8 +1504,9 @@ func (a *App) RunUp(ctx context.Context, p *UpPlan, out io.Writer, progress func
 
 	// 6. Setup commands, in order, stopping at the first failure.
 	if w.setup {
-		// A running dev server is paused first (saved, so the agent
-		// doesn't wake it), and started again in step 7.
+		// The dev server is paused first (saved) and stopped, and the
+		// domain re-pointed; the agent won't wake it while the "up
+		// running" record exists. Step 7 starts it again.
 		restore := func() {}
 		if w.pauseDev {
 			if err := reload(); err != nil {
@@ -1475,26 +1516,39 @@ func (a *App) RunUp(ctx context.Context, p *UpPlan, out io.Writer, progress func
 			if err != nil {
 				return err
 			}
-			if !s.DevPaused {
-				say("Pausing the dev server for the setup commands…")
-				wasUnfinished := s.UpUnfinished
-				s.DevPaused, s.UpUnfinished = true, true
-				if err := a.State.Save(); err != nil {
-					return err
+			say("Pausing the dev server for the setup commands…")
+			wasPaused := s.DevPaused
+			if s.UpMark == nil {
+				s.UpMark = &config.UpMark{}
+			}
+			prevPaused := s.UpMark.PausedDev
+			if !wasPaused {
+				s.UpMark.PausedDev = true
+			}
+			s.DevPaused = true
+			if err := a.State.Save(); err != nil {
+				return err
+			}
+			upStopDev(a.Paths, s.Name)
+			*stopped = true
+			a.Progress = progress
+			if err := upApply(a); err != nil {
+				return err
+			}
+			// When no setup command got to run, the user's earlier state
+			// comes back.
+			restore = func() {
+				if wasPaused || a.reloadState() != nil {
+					return
 				}
-				upStopDev(a.Paths, s.Name)
-				// When no setup command got to run, the user's earlier
-				// state comes back.
-				restore = func() {
-					if a.reloadState() != nil {
-						return
+				if s := a.upSite(p); s != nil {
+					s.DevPaused = false
+					if s.UpMark != nil {
+						s.UpMark.PausedDev = prevPaused
 					}
-					if s := a.upSite(p); s != nil && s.DevPaused {
-						s.DevPaused, s.UpUnfinished = false, wasUnfinished
-						if a.State.Save() == nil {
-							a.Progress = progress
-							_ = upApply(a)
-						}
+					if a.State.Save() == nil {
+						a.Progress = progress
+						_ = upApply(a)
 					}
 				}
 			}
@@ -1531,6 +1585,7 @@ func (a *App) RunUp(ctx context.Context, p *UpPlan, out io.Writer, progress func
 	}
 
 	// 7. The server, and the dev server.
+	checkedServer, checkedDev := false, false
 	if w.server != "" {
 		if err := reload(); err != nil {
 			return err
@@ -1563,6 +1618,7 @@ func (a *App) RunUp(ctx context.Context, p *UpPlan, out io.Writer, progress func
 			if err := upServerUp(a, *s, false); err != nil {
 				return err
 			}
+			checkedServer = true
 		}
 	}
 	if w.startDevServer {
@@ -1573,25 +1629,28 @@ func (a *App) RunUp(ctx context.Context, p *UpPlan, out io.Writer, progress func
 		if err != nil {
 			return err
 		}
-		if s.DevPaused {
-			say("Starting the dev server…")
-			s.DevPaused = false
-			if err := a.State.Save(); err != nil {
-				return err
-			}
-			a.Progress = progress
-			if err := upApply(a); err != nil {
-				return err
-			}
-			if err := reload(); err != nil {
-				return err
-			}
-			if s, err := site(); err == nil && !s.DevPaused {
-				if err := upServerUp(a, *s, true); err != nil {
-					return err
-				}
-			}
+		// Started and checked whatever DevPaused says now: a visit may
+		// have cleared it meanwhile.
+		say("Starting the dev server…")
+		s.DevPaused = false
+		if err := a.State.Save(); err != nil {
+			return err
 		}
+		a.Progress = progress
+		if err := upApply(a); err != nil {
+			return err
+		}
+		if err := reload(); err != nil {
+			return err
+		}
+		s, err = site()
+		if err != nil {
+			return err
+		}
+		if err := upServerUp(a, *s, true); err != nil {
+			return err
+		}
+		checkedDev = true
 	}
 
 	// 8. Workers, now that the project can run them.
@@ -1613,13 +1672,60 @@ func (a *App) RunUp(ctx context.Context, p *UpPlan, out io.Writer, progress func
 		}
 	}
 
-	// Done: the site is no longer unfinished.
+	// The last check — the site's server, dev server and workers really
+	// run — then the mark goes.
 	if err := a.reloadState(); err != nil {
 		return err
 	}
-	if s := a.upSite(p); s != nil && s.UpUnfinished {
-		s.UpUnfinished = false
+	s, err = site()
+	if err != nil {
+		return err
+	}
+	if w.finish || w.server != "" || w.startDevServer || len(w.addWorkers)+len(w.updateWorkers) > 0 {
+		if err := a.upCheckSite(*s, !checkedServer, !checkedDev); err != nil {
+			return err
+		}
+		if err := a.reloadState(); err != nil {
+			return err
+		}
+		if s, err = site(); err != nil {
+			return err
+		}
+	}
+	if s.UpMark != nil {
+		s.UpMark = nil
 		return a.State.Save()
+	}
+	return nil
+}
+
+// upCheckSite checks that a site's own servers and its autostart workers
+// from the file run, starting a missing worker once.
+func (a *App) upCheckSite(s config.Site, server, dev bool) error {
+	if server && s.OnFranken() {
+		if err := upServerUp(a, s, false); err != nil {
+			return err
+		}
+	}
+	if dev && s.Kind == "node" && s.Mode != "build" && !s.DevPaused {
+		if err := upServerUp(a, s, true); err != nil {
+			return err
+		}
+	}
+	var env []string
+	for _, wk := range s.Workers {
+		if !wk.FromFile || !wk.AutoStart || wk.Paused || upWorkerUp(a, s, wk) {
+			continue
+		}
+		if env == nil {
+			env = a.SiteEnv(s)
+		}
+		if err := upStartWorker(a.Paths, s, wk, env); err != nil || !upWorkerUp(a, s, wk) {
+			if err == nil {
+				err = errors.New("it is not running")
+			}
+			return fmt.Errorf("worker %q did not start: %v — see its log: mullion worker logs %s", wk.Name, err, s.Name)
+		}
 	}
 	return nil
 }

@@ -140,7 +140,7 @@ func TestUpFinishesAnInterruptedRun(t *testing.T) {
 		if _, err := b.run(p); err != nil {
 			t.Fatal(err)
 		}
-		if s := b.disk().FindSite("front"); s.DevPaused || s.UpUnfinished {
+		if s := b.disk().FindSite("front"); s.DevPaused || (s.UpMark != nil) {
 			t.Errorf("site = %+v", s)
 		}
 	})
@@ -177,7 +177,7 @@ func TestUpFailsWhenTheServerDidNotStart(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "boot error") {
 		t.Fatalf("err = %v", err)
 	}
-	if s := b.disk().FindSite("shop"); !s.UpUnfinished {
+	if s := b.disk().FindSite("shop"); s.UpMark == nil {
 		t.Error("not marked unfinished")
 	}
 }
@@ -211,7 +211,7 @@ func TestUpPausesARunningDevServerForSetup(t *testing.T) {
 	if _, err := b.run(p); err != nil {
 		t.Fatal(err)
 	}
-	if s := b.disk().FindSite("front"); s.DevPaused || s.UpUnfinished || stops != 1 {
+	if s := b.disk().FindSite("front"); s.DevPaused || (s.UpMark != nil) || stops != 1 {
 		t.Errorf("after: %+v, stops %d", s, stops)
 	}
 

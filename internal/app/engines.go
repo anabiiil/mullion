@@ -347,12 +347,28 @@ func (a *App) StopMySQL() error {
 	return a.State.Save()
 }
 
+// mysqlServerImages are the server executables Mullion's MySQL and
+// MariaDB builds run (MariaDB 11 ships mariadbd, older ones mysqld).
+func mysqlServerImages() []string { return []string{"mysqld", "mariadbd"} }
+
+// MullionMySQLRunning reports whether a MySQL or MariaDB server from
+// Mullion's own folder runs: the one place that decides whose server is
+// on the port.
+func MullionMySQLRunning(paths pmdir.Paths) bool {
+	for _, img := range mysqlServerImages() {
+		if len(sysproc.ProcessesUnder(paths.Home, pmdir.ExeName(img))) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // ForeignMySQL names another MySQL server holding Mullion's MySQL port (a
 // resurrected brew service, Laragon…), or "" when the port is free or
 // Mullion's own mysqld holds it. Every connection would hit that server:
 // the panel's start button and `mullion up` refuse to use it.
 func ForeignMySQL(a *App) string {
-	if !mysql.Running() || len(sysproc.ProcessesUnder(a.Paths.Home, pmdir.ExeName("mysqld"))) > 0 {
+	if !mysql.Running() || MullionMySQLRunning(a.Paths) {
 		return ""
 	}
 	_, name := sysproc.PortOwner(mysql.Port)

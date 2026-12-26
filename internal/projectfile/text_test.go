@@ -152,3 +152,11 @@ func TestWorkerName(t *testing.T) {
 		t.Errorf("200 character name: %v", err)
 	}
 }
+
+func TestEscape(t *testing.T) {
+	in := "vite \u202e--host\u00a0x\nnext 🚀 é"
+	got := Escape(in)
+	if got != `vite \u202E--host\u00A0x\u000Anext 🚀 é` {
+		t.Errorf("Escape = %q", got)
+	}
+}

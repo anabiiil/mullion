@@ -87,14 +87,17 @@ func newUpBox(t *testing.T) *upBox {
 		actNode   func(*App, string) error
 		serverUp  func(*App, config.Site, bool) error
 		stopDev   func(pmdir.Paths, string)
-	}{upEngines, upServices, upRunCommand, upServer, upApply, upTrustCA, phpResolve, phpInstall, nodeResolve, nodeInstall, composerInstall, upStartWorker, upActivateNode, upServerUp, upStopDev}
+		workerUp  func(*App, config.Site, config.Worker) bool
+	}{upEngines, upServices, upRunCommand, upServer, upApply, upTrustCA, phpResolve, phpInstall, nodeResolve, nodeInstall, composerInstall, upStartWorker, upActivateNode, upServerUp, upStopDev, upWorkerUp}
 	t.Cleanup(func() {
 		upEngines, upServices, upRunCommand, upServer, upApply, upTrustCA = saved.engines, saved.services, saved.run, saved.server, saved.apply, saved.trust
 		phpResolve, phpInstall, nodeResolve, nodeInstall, composerInstall, upStartWorker = saved.phpRes, saved.phpInst, saved.nodeRes, saved.nodeInst, saved.composer, saved.startWork
 		upActivateNode = saved.actNode
 		upServerUp, upStopDev = saved.serverUp, saved.stopDev
+		upWorkerUp = saved.workerUp
 	})
 	upServerUp = func(a *App, s config.Site, dev bool) error { return nil }
+	upWorkerUp = func(a *App, s config.Site, w config.Worker) bool { return true }
 	upStopDev = func(paths pmdir.Paths, name string) { b.log("dev-stop %s", name) }
 	upActivateNode = func(a *App, v string) error {
 		b.log("node-activate %s", v)

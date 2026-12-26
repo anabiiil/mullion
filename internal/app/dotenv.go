@@ -187,6 +187,33 @@ func readProjectText(dir, name string, limit int64) ([]byte, error) {
 	return data, nil
 }
 
+// readBoundedFile reads a regular file (links followed, as they always
+// were for .nvmrc and composer.lock in a monorepo) of at most limit
+// bytes; a pipe or device is refused before it is opened.
+func readBoundedFile(path string, limit int64) ([]byte, error) {
+	if st, err := os.Stat(path); err != nil {
+		return nil, err
+	} else if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", filepath.Base(path))
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", filepath.Base(path))
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("%s is larger than %d KB", filepath.Base(path), limit>>10)
+	}
+	return data, nil
+}
+
 // envPresent reports whether the project has a .env in any form — a
 // dangling link counts: it is never written through.
 func envPresent(dir string) bool {
