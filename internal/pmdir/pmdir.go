@@ -68,6 +68,13 @@ func (p Paths) LogsDir() string                 { return filepath.Join(p.Home, "
 func (p Paths) PidsDir() string                 { return filepath.Join(p.Home, "pids") }
 func (p Paths) TmpDir() string                  { return filepath.Join(p.Home, "tmp") }
 
+// CloudflaredDir holds the downloaded cloudflared, its empty config and
+// the HOME it runs with (so the user's ~/.cloudflared is never read).
+func (p Paths) CloudflaredDir() string { return filepath.Join(p.Home, "cloudflared") }
+
+// SharesDir holds one state file per shared site (0700, files 0600).
+func (p Paths) SharesDir() string { return filepath.Join(p.Home, "shares") }
+
 // WatchDir holds the live watcher's files: the PHP prepend and one
 // folder of events per watched site.
 func (p Paths) WatchDir() string { return filepath.Join(p.Home, "watch") }
