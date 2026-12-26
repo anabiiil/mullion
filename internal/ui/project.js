@@ -5204,7 +5204,7 @@
 ${pfText(st.error)}</div>
         <div style="display:flex; gap:10px; align-items:center; margin-top:10px">${again}<span class="mp-sub">Fix the file, then check again.</span></div>`;
     } else if (st.inSync) {
-      b.innerHTML = `<div class="mp-status"><span class="mp-dot on"></span>In sync — ${esc(info.name)} matches <span class="mono">${esc(st.file)}</span>.</div>
+      b.innerHTML = `<div class="mp-status"><span class="mp-dot on"></span><span>In sync — ${esc(info.name)} matches <span class="mono">${esc(st.file)}</span>.</span></div>
         ${pfPlanHTML(st.plan)}<div style="margin-top:10px">${again}</div>`;
     } else {
       b.innerHTML = `<div class="mp-status"><span class="mp-dot sleep"></span><span><span class="mono">${esc(st.file)}</span> asks for changes on this machine:</span></div>

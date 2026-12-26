@@ -640,6 +640,10 @@ func (a *App) PlanUp(dir string, opt UpOptions) (*UpPlan, error) {
 		w.buildDir = bd
 	}
 
+	// Whether the setup commands will run decides the tools they need.
+	approved := site != nil && len(f.Setup) > 0 && site.SetupHash == f.CommandsHash()
+	setupRuns := len(f.Setup) > 0 && !opt.SkipSetup && (!approved || opt.ForceSetup)
+
 	// ── runtimes ────────────────────────────────────────────────
 	siteDetail := []string{}
 	if f.PHP != "" {
@@ -683,11 +687,11 @@ func (a *App) PlanUp(dir string, opt UpOptions) (*UpPlan, error) {
 			}
 			siteDetail = append(siteDetail, "Node "+label)
 		}
-	} else if len(nodeVersions) == 0 && (w.kind == "node" || fileExists(filepath.Join(dir, "package.json"))) {
+	} else if len(nodeVersions) == 0 && (w.kind == "node" || setupRuns && fileExists(filepath.Join(dir, "package.json"))) {
 		w.installNode = "lts"
 		step("node", "Install Node (the LTS release)", "the project has a package.json and no Node is installed")
 	}
-	if !fileExists(composerShimPath(a.Paths)) && setupUses(f.Setup, "composer") && !(opt.SkipSetup) {
+	if setupRuns && !fileExists(composerShimPath(a.Paths)) && setupUses(f.Setup, "composer") {
 		w.installComposer = true
 		step("composer", "Install Composer", "the setup commands use it")
 	}
@@ -844,13 +848,12 @@ func (a *App) PlanUp(dir string, opt UpOptions) (*UpPlan, error) {
 
 	// ── setup commands ─────────────────────────────────────────
 	if len(f.Setup) > 0 {
-		approved := site != nil && site.SetupHash == f.CommandsHash()
 		switch {
 		case opt.SkipSetup:
 			if !approved {
 				note("The setup commands are skipped (--skip-setup).")
 			}
-		case !approved || opt.ForceSetup:
+		case setupRuns:
 			w.setup = true
 			detail := ""
 			if site != nil && site.SetupHash != "" && !approved {

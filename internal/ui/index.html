@@ -5797,6 +5797,12 @@ async function offerProjectFile(name) {
   if (!ok) return;
   const t = openProjectTab(name, false);
   if (t && t.inst && typeof t.inst.showTab === 'function') { try { t.inst.showTab('settings'); } catch {} }
+  // The card sits below the settings: bring it into view once drawn.
+  for (let i = 0; i < 20; i++) {
+    await new Promise(r => setTimeout(r, 150));
+    const card = t && t.el && t.el.querySelector('[data-id="mp-pf"]');
+    if (card) { card.scrollIntoView({ block: 'start', behavior: 'smooth' }); break; }
+  }
 }
 function linkProject(pathId, nameId) {
   return async () => {

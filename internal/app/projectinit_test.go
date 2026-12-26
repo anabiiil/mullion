@@ -161,3 +161,25 @@ func TestLooksSecret(t *testing.T) {
 		}
 	}
 }
+
+// A setup list that ran already needs none of its tools: up after init
+// on a machine without Node or Composer plans nothing for them.
+func TestUpNeedsNoToolsForASetupThatRan(t *testing.T) {
+	b := newUpBox(t)
+	os.Remove(composerShimPath(b.a.Paths))
+	dir := filepath.Join(t.TempDir(), "blog")
+	writeFiles(t, dir, map[string]string{"artisan": "", "composer.json": "{}", "package.json": "{}"})
+	b.a.State.AddSite(config.Site{Name: "blog", Path: dir})
+	if err := b.a.State.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := b.a.InitProjectFile("blog", ExportOptions{}, false); err != nil {
+		t.Fatal(err)
+	}
+	if p := b.plan(dir, UpOptions{}); !p.Empty() {
+		t.Errorf("plan: %+v", p.Steps)
+	}
+	if p := b.plan(dir, UpOptions{ForceSetup: true}); len(p.Steps) < 3 || p.Steps[0].ID != "node" || p.Steps[1].ID != "composer" {
+		t.Errorf("forced plan: %+v", p.Steps)
+	}
+}
