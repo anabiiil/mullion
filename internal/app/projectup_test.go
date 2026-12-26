@@ -855,3 +855,44 @@ func TestApplyDefaultServerLeavesAFileWithAServer(t *testing.T) {
 		t.Error("an invalid file names a server")
 	}
 }
+
+// End to end with the real command runner (only the installs, the
+// server switch and Apply are fakes): a fresh clone's setup commands run
+// through the shell in the project, then Octane starts, then the worker.
+func TestUpEndToEndRunsRealSetupCommands(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the commands below are POSIX shell")
+	}
+	b := newUpBox(t)
+	upRunCommand = func(ctx context.Context, a *App, site, command string, out io.Writer) (int, error) {
+		b.log("run %s", command)
+		return a.RunProjectCommand(ctx, site, command, func(p []byte) { out.Write(p) })
+	}
+	dir := freshClone(t)
+	writeFiles(t, dir, map[string]string{"mullion.yml": strings.Replace(freshYML,
+		"  - composer install\n  - npm ci\n",
+		"  - mkdir -p vendor && printf '<?php' > vendor/autoload.php\n  - echo \"setup ran in $(basename \"$PWD\") with APP_URL=$(grep ^APP_URL .env)\"\n", 1)})
+	p := b.plan(dir, UpOptions{})
+	out, err := b.run(p)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if !strings.Contains(out, "setup ran in shop with APP_URL=APP_URL=https://shop.test") {
+		t.Errorf("output:\n%s", out)
+	}
+	if !fileExists(filepath.Join(dir, "vendor", "autoload.php")) {
+		t.Error("the setup command did not run in the project")
+	}
+	got := strings.Join(b.events, "\n")
+	if i, j := strings.Index(got, "run echo"), strings.Index(got, "server shop octane"); i < 0 || j < i {
+		t.Errorf("order:\n%s", got)
+	}
+	if p := b.plan(dir, UpOptions{}); !p.Empty() {
+		t.Errorf("second plan: %+v", p.Steps)
+	}
+	// A failing command stops the run with its exit code.
+	writeFiles(t, dir, map[string]string{"mullion.yml": "version: 1\nname: shop\nsetup:\n  - exit 7\n"})
+	if _, err := b.run(b.plan(dir, UpOptions{})); err == nil || !strings.Contains(err.Error(), "exit code 7") {
+		t.Errorf("err = %v", err)
+	}
+}
