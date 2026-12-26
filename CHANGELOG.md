@@ -4,6 +4,18 @@ All notable changes to Mullion. Versions follow [semantic versioning](https://se
 
 ## Unreleased
 
+### Added
+
+- **Real logos for your projects and databases.** Each project shows the
+  logo of the framework it uses (Laravel, Symfony, WordPress, Next.js,
+  Nuxt, Vue, React, Angular and the rest) instead of a letter or a rough
+  drawing, on the Sites page, in the project tabs and on the project
+  page. MySQL, MariaDB, PostgreSQL, MongoDB, SQL Server and Redis carry
+  their own logos on the Database page, the Overview and the Ports list;
+  phpMyAdmin and Adminer sites, PHP, Node, Caddy and FrankenPHP have
+  theirs too. They work offline, in light and dark, and the sources and
+  licences are listed in `internal/ui/logos/LICENSES.md`.
+
 ### Fixed
 
 - **Windows: upgrading from the panel failed with "The process cannot

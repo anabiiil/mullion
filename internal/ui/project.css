@@ -11,10 +11,14 @@
 .mp-hero { padding: 22px 24px 20px; display: flex; flex-direction: column; gap: 16px; }
 .mp-hero-top { display: flex; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
 .mp-mark { width: 56px; height: 56px; border-radius: 17px; flex: none; display: flex;
-           align-items: center; justify-content: center; color: var(--mp-fw, var(--accent));
+           align-items: center; justify-content: center;
+           background: var(--logo-tile); box-shadow: inset 0 0 0 1px var(--logo-ring); }
+.mp-mark img.logo { width: 34px; height: 34px; }
+/* kinds with no logo: a brand-tinted monogram */
+.mp-mark.glyph { color: var(--mp-fw, var(--accent)); box-shadow: none;
            background: color-mix(in srgb, var(--mp-fw, var(--accent)) 14%, transparent);
            font: 800 18px/1 Inter, -apple-system, "Segoe UI", system-ui, sans-serif; letter-spacing: -.6px; }
-html[data-theme=dark] .mp-mark { background: color-mix(in srgb, var(--mp-fw, var(--accent)) 20%, transparent); }
+html[data-theme=dark] .mp-mark.glyph { background: color-mix(in srgb, var(--mp-fw, var(--accent)) 20%, transparent); }
 .mp-title { flex: 1; min-width: 220px; display: flex; flex-direction: column; gap: 7px; }
 .mp-name { font-size: 20px; font-weight: 700; letter-spacing: -.4px; line-height: 1.2;
            display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }

@@ -231,6 +231,7 @@ func newMux(token string) *http.ServeMux {
 	})
 	registerTerminal(mux, token)
 	registerProjectAssets(mux)
+	registerLogoAssets(mux)
 
 	api := func(path string, h func(a *app.App, r *http.Request) (any, error)) {
 		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {

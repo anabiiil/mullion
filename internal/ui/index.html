@@ -30,6 +30,7 @@
     --shadow-lg: 0 14px 36px rgba(22, 28, 45, .12);
     --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M3 4.5l3 3 3-3' fill='none' stroke='%236b7385' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
     --mono: "SF Mono", "Cascadia Code", ui-monospace, Consolas, monospace;
+    --logo-tile: #f3f5f9; --logo-ring: rgba(22, 28, 45, .08);
   }
   html[data-theme=dark] {
     color-scheme: dark;
@@ -49,6 +50,7 @@
     --toast: #2a3347;
     --shadow: 0 1px 2px rgba(0, 0, 0, .35);
     --shadow-lg: 0 16px 40px rgba(0, 0, 0, .5);
+    --logo-tile: #e9edf4; --logo-ring: transparent;
     --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M3 4.5l3 3 3-3' fill='none' stroke='%238c94a6' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   }
   * { box-sizing: border-box; }
@@ -138,6 +140,7 @@
                padding: 16px 24px; border-bottom: 1px solid var(--row); }
   .card-head > svg { width: 32px; height: 32px; padding: 7.5px; border-radius: 10px;
                      background: var(--accent-soft); color: var(--accent); flex: none; }
+  .card-head > .logo-tile { width: 32px; height: 32px; }
   .card-head h2 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: -.1px; }
   .card-head .hint { margin-left: auto; font-size: 12px; color: var(--muted); }
   .card-body { padding: 20px 24px 22px; overflow-x: auto; }
@@ -158,6 +161,7 @@
              display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
   .stat .k svg { width: 30px; height: 30px; padding: 7px; border-radius: 10px;
                  background: var(--accent-soft); color: var(--accent); flex: none; }
+  .stat .k .logo-tile { width: 30px; height: 30px; flex: none; }
   .stat .v { font-size: 25px; font-weight: 700; letter-spacing: -.6px; line-height: 1.2;
              font-variant-numeric: tabular-nums; }
   .stat .v.mono { font-size: 22px; letter-spacing: -.3px; }
@@ -305,6 +309,10 @@
                      display: inline-flex; align-items: center; gap: 8px; }
   .db-tabs button:hover { color: var(--text); border: none; background: var(--inset); }
   .db-tabs button.active { background: var(--seg-active); color: var(--seg-active-text); }
+  /* the engine tabs carry a logo each, so they get tighter and may scroll */
+  #db-tabs { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+  #db-tabs::-webkit-scrollbar { display: none; }
+  #db-tabs button { padding: 7.5px 15px; white-space: nowrap; flex: none; }
   .eng-dot { width: 8px; height: 8px; border-radius: 50%; flex: none;
              background: transparent; border: 1.5px solid var(--faint); box-sizing: border-box; }
   .eng-dot.on { background: var(--ok); border-color: var(--ok);
@@ -484,14 +492,29 @@
   .sites-empty button { margin-top: 12px; }
   .nomatch { color: var(--muted); font-size: 12.5px; padding: 4px 2px; }
 
-  /* framework marks: a soft brand-tinted tile with a glyph */
+  /* Real logos (logos.js). Each sits on a quiet neutral tile that suits any
+     brand colour — logos run from black to pale, so the plate is light in
+     both themes. */
+  img.logo { display: block; object-fit: contain; -webkit-user-drag: none; user-select: none; }
+  .logo-tile { border-radius: 10px; flex: none; display: inline-flex; align-items: center; justify-content: center;
+               background: var(--logo-tile); box-shadow: inset 0 0 0 1px var(--logo-ring); }
+  .logo-tile img.logo { width: 62%; height: 62%; }
+  .eng-logo { width: 21px; height: 21px; border-radius: 6px; flex: none; display: inline-flex;
+              align-items: center; justify-content: center; background: var(--logo-tile); }
+  .eng-logo img.logo { width: 15px; height: 15px; }
+
+  /* framework marks: a logo on a tile (or, for kinds with no logo, a
+     brand-tinted glyph) */
   .fw-mark { width: 42px; height: 42px; border-radius: 13px; flex: none; display: flex;
              align-items: center; justify-content: center; color: var(--fw);
-             background: color-mix(in srgb, var(--fw) 13%, transparent);
+             background: var(--logo-tile); box-shadow: inset 0 0 0 1px var(--logo-ring);
              font: 800 14px/1 Inter, -apple-system, "Segoe UI", system-ui, sans-serif; letter-spacing: -.5px; }
+  .fw-mark.glyph { background: color-mix(in srgb, var(--fw) 13%, transparent); box-shadow: none; }
   .fw-mark svg { width: 22px; height: 22px; }
+  .fw-mark img.logo { width: 26px; height: 26px; }
   .fw-mark.lg { width: 56px; height: 56px; border-radius: 17px; font-size: 18px; }
   .fw-mark.lg svg { width: 28px; height: 28px; }
+  .fw-mark.lg img.logo { width: 34px; height: 34px; }
 
   /* ── popover menu ────────────────────────────────────────── */
   .menu { position: fixed; z-index: 45; min-width: 220px; background: var(--card);
@@ -555,7 +578,8 @@
   .ptabs .sep { width: 1px; flex: none; align-self: stretch; margin: 5px 3px; background: var(--border); }
   .fw-mark.xs { width: 24px; height: 24px; border-radius: 7px; font-size: 10.5px; letter-spacing: -.3px; }
   .fw-mark.xs svg { width: 14px; height: 14px; }
-  .ptab.active .fw-mark.xs { background: color-mix(in srgb, var(--fw) 26%, transparent); }
+  .fw-mark.xs img.logo { width: 16px; height: 16px; }
+  .ptab.active .fw-mark.xs.glyph { background: color-mix(in srgb, var(--fw) 26%, transparent); }
 
   /* standalone windows: #termwin (a terminal) and popup project windows */
   #termwin-root { display: none; }
@@ -648,6 +672,11 @@
   tr.conflict td { background: var(--bad-bg) !important; }
   tr.conflict td:first-child { box-shadow: inset 3px 0 0 var(--bad); }
   .warn-ic { display: inline-block; width: 14px; height: 14px; color: var(--bad); vertical-align: -2px; margin-right: 6px; }
+  .port-svc { display: flex; align-items: center; gap: 10px; }
+  .port-logo { width: 24px; height: 24px; border-radius: 7px; flex: none; display: inline-flex;
+               align-items: center; justify-content: center;
+               background: var(--logo-tile); box-shadow: inset 0 0 0 1px var(--logo-ring); }
+  .port-logo img.logo { width: 16px; height: 16px; }
   .port-note { display: block; font-size: 11.5px; color: var(--muted); margin-top: 2px; }
   .badge.bad { color: var(--bad); background: var(--bad-bg); border-color: transparent; }
   .badge.warnb { color: var(--warn-text); background: var(--warn-bg); border-color: transparent; }
@@ -852,17 +881,17 @@
             <span class="d" id="st-fe-d">dev servers managed for you</span>
           </div>
           <div class="stat" data-go="php">
-            <span class="k"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg> PHP</span>
+            <span class="k"><span class="logo-tile" data-logo="php"></span> PHP</span>
             <span class="v mono" id="st-php">—</span>
             <span class="d" id="st-php-d"></span>
           </div>
           <div class="stat" data-go="node">
-            <span class="k"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l9 5v10l-9 5-9-5V7z"/></svg> Node</span>
+            <span class="k"><span class="logo-tile" data-logo="node"></span> Node</span>
             <span class="v mono" id="st-node">—</span>
             <span class="d" id="st-node-d"></span>
           </div>
           <div class="stat" data-go="database">
-            <span class="k"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg> Database</span>
+            <span class="k"><span class="logo-tile" id="st-db-logo" data-logo="mysql"></span> Database</span>
             <span class="v" id="st-db">—</span>
             <span class="d" id="st-db-d"></span>
           </div>
@@ -956,7 +985,7 @@
       <div class="page" id="page-php">
         <section class="card">
           <div class="card-head">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+            <span class="logo-tile" data-logo="php"></span>
             <h2>Versions</h2>
             <span class="hint" id="php-cgi"></span>
           </div>
@@ -985,7 +1014,7 @@
         </section>
         <section class="card" id="frk-card">
           <div class="card-head">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+            <span class="logo-tile" data-logo="frankenphp"></span>
             <h2>FrankenPHP</h2>
             <span class="hint">an alternative to PHP-FPM, chosen per site</span>
           </div>
@@ -1087,7 +1116,7 @@
       <div class="page" id="page-node">
         <section class="card">
           <div class="card-head">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l9 5v10l-9 5-9-5V7z"/><path d="M12 22V12"/><path d="M21 7l-9 5-9-5"/></svg>
+            <span class="logo-tile" data-logo="node"></span>
             <h2>Versions</h2>
             <span class="hint" id="node-hint"></span>
           </div>
@@ -1129,18 +1158,18 @@
       <!-- ═══ DATABASE ═══ -->
       <div class="page" id="page-database">
         <div class="db-tabs" id="db-tabs">
-          <button data-engtab="mysql"><span class="eng-dot" id="dot-mysql"></span>MySQL</button>
-          <button data-engtab="postgres"><span class="eng-dot" id="dot-postgres"></span>PostgreSQL</button>
-          <button data-engtab="mongo"><span class="eng-dot" id="dot-mongo"></span>MongoDB</button>
-          <button data-engtab="mssql"><span class="eng-dot" id="dot-mssql"></span>SQL Server</button>
-          <button data-engtab="redis"><span class="eng-dot" id="dot-redis"></span>Redis</button>
+          <button data-engtab="mysql"><span class="eng-dot" id="dot-mysql"></span><span class="eng-logo" id="englogo-mysql" data-logo="mysql"></span><span id="engname-mysql">MySQL</span></button>
+          <button data-engtab="postgres"><span class="eng-dot" id="dot-postgres"></span><span class="eng-logo" id="englogo-postgres" data-logo="postgres"></span><span id="engname-postgres">PostgreSQL</span></button>
+          <button data-engtab="mongo"><span class="eng-dot" id="dot-mongo"></span><span class="eng-logo" id="englogo-mongo" data-logo="mongo"></span><span id="engname-mongo">MongoDB</span></button>
+          <button data-engtab="mssql"><span class="eng-dot" id="dot-mssql"></span><span class="eng-logo" id="englogo-mssql" data-logo="mssql"></span><span id="engname-mssql">SQL Server</span></button>
+          <button data-engtab="redis"><span class="eng-dot" id="dot-redis"></span><span class="eng-logo" id="englogo-redis" data-logo="redis"></span><span id="engname-redis">Redis</span></button>
         </div>
 
         <!-- MySQL -->
         <div class="eng-panel" id="eng-mysql">
           <section class="card">
             <div class="card-head">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+              <span class="logo-tile" id="logo-mysql" data-logo="mysql"></span>
               <h2>Server</h2>
               <span class="spacer"></span>
               <button id="btn-pma-install" class="sm primary" style="display:none">Install phpMyAdmin</button>
@@ -1218,7 +1247,7 @@
         <div class="eng-panel" id="eng-postgres">
           <section class="card">
             <div class="card-head">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+              <span class="logo-tile" data-logo="postgres"></span>
               <h2>Server</h2>
               <span class="spacer"></span>
               <button id="btn-pgadmin" class="sm" style="display:none">Open pgAdmin</button>
@@ -1286,7 +1315,7 @@
         <div class="eng-panel" id="eng-mongo">
           <section class="card">
             <div class="card-head">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+              <span class="logo-tile" data-logo="mongo"></span>
               <h2>Server</h2>
               <span class="spacer"></span>
               <button id="btn-mongoexpress" class="sm" style="display:none">Open mongo-express</button>
@@ -1351,7 +1380,7 @@
           </section>
           <section class="card">
             <div class="card-head">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+              <span class="logo-tile" data-logo="mssql"></span>
               <h2>Server</h2>
               <span class="spacer"></span>
               <button id="btn-adminer" class="sm" style="display:none">Open Adminer</button>
@@ -1433,7 +1462,7 @@
         <div class="eng-panel" id="eng-redis">
           <section class="card">
             <div class="card-head">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2 2 7l10 5 10-5-10-5z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/></svg>
+              <span class="logo-tile" data-logo="redis"></span>
               <h2>Server</h2>
               <span class="spacer"></span>
               <button id="btn-redisadmin" class="sm" style="display:none">Open phpRedisAdmin</button>
@@ -1880,6 +1909,7 @@
 <!-- Page components served beside this file: the built-in terminal and
      the per-project page. Each defines a global (MullionTerminal /
      MullionProject); everything below guards for its absence. -->
+<script src="/logos.js"></script>
 <script src="/terminal.js"></script>
 <script src="/project.js"></script>
 <script src="/profiler.js"></script>
@@ -2202,6 +2232,8 @@ function showPage(route) {
 }
 const pageActive = name => currentPage === name;
 
+MullionLogos.fill(); // the static [data-logo] spots, before state arrives
+
 /* ── database engine tabs ──────────────────────────────────── */
 let dbTab = 'mysql';
 dbTab = MullionPrefs.get('dbTab') || lsGet('mullion-dbtab') || 'mysql';
@@ -2357,6 +2389,7 @@ function render() {
   $('st-node').textContent = s.globalNode || '—';
   $('st-node-d').textContent = s.nodeInstalled.length ? s.nodeInstalled.length + ' version' + (s.nodeInstalled.length === 1 ? '' : 's') + ' installed' : 'not installed yet';
   $('st-db').textContent = s.mysql.installed ? (s.mysql.label || 'MySQL') : '—';
+  MullionLogos.set($('st-db-logo'), MullionLogos.engine('mysql', s.mysql.installed ? s.mysql.label : ''));
   const dbBits = [];
   if (s.mysql.installed) dbBits.push('MySQL ' + (s.mysql.running ? 'running' : 'stopped'));
   if (s.postgres.installed) dbBits.push('Postgres ' + (s.postgres.running ? 'running' : 'stopped'));
@@ -2406,6 +2439,11 @@ function render() {
 
   /* database page */
   setDot('dot-mysql', s.mysql.installed, s.mysql.running);
+  // The MySQL tab runs MariaDB on Windows: its logo and name follow.
+  const mysqlKey = MullionLogos.engine('mysql', s.mysql.installed ? s.mysql.label : '');
+  MullionLogos.set($('englogo-mysql'), mysqlKey);
+  MullionLogos.set($('logo-mysql'), mysqlKey);
+  $('engname-mysql').textContent = mysqlKey === 'mariadb' ? 'MariaDB' : 'MySQL';
   $('btn-pma-card').style.display = s.sites.some(x => x.name === 'phpmyadmin') ? '' : 'none';
   $('btn-heidi-card').style.display = s.heidisql ? '' : 'none';
   const m = $('mysql-row');
@@ -3422,37 +3460,24 @@ const I = {
 };
 
 /* ── framework marks ───────────────────────────────────────── */
-// detect.icon → [brand colour, glyph]. The glyph is a monogram or a tiny
-// inline SVG in currentColor; the tile is the brand colour at 13% so it
-// reads in both themes. Near-black brands use --text to stay visible.
-const FW_SVG = {
-  vue: '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M1.5 3.5h4.2L12 14.4 18.3 3.5h4.2L12 21.5z"/><path fill="currentColor" opacity=".5" d="M5.7 3.5h3.6L12 8.2l2.7-4.7h3.6L12 14.4z"/></svg>',
-  react: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4"><ellipse cx="12" cy="12" rx="10" ry="3.9"/><ellipse cx="12" cy="12" rx="10" ry="3.9" transform="rotate(60 12 12)"/><ellipse cx="12" cy="12" rx="10" ry="3.9" transform="rotate(120 12 12)"/><circle cx="12" cy="12" r="1.9" fill="currentColor" stroke="none"/></svg>',
-  nuxt: '<svg viewBox="0 0 24 24" fill="currentColor"><path opacity=".55" d="M9.6 5.2a1 1 0 0 1 1.7 0l7.3 12.7a1 1 0 0 1-.9 1.5H2.9a1 1 0 0 1-.9-1.5z"/><path d="M15.5 9.9a1 1 0 0 1 1.7 0l4.7 8.1a1 1 0 0 1-.9 1.5h-9.4a1 1 0 0 1-.9-1.5z"/></svg>',
-  vite: '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M13.5 2L5 13.5h6L10 22l9-12.5h-6.2z"/></svg>',
-  node: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><path d="M12 2.5l8.2 4.75v9.5L12 21.5l-8.2-4.75v-9.5z"/><path d="M12 8v8" stroke-linecap="round"/></svg>',
-  angular: '<svg viewBox="0 0 24 24"><path fill="currentColor" fill-rule="evenodd" d="M12 2L2.8 5.3l1.4 12.1L12 22l7.8-4.6 1.4-12.1zm0 2.6l5.6 12.6h-2.1l-1.1-2.8H9.6l-1.1 2.8H6.4zm0 4.3l-1.6 3.9h3.2z"/></svg>',
-  astro: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M9.3 3.6c.2-.6.8-.9 1.4-.9h2.6c.6 0 1.2.3 1.4.9l4.1 12.2c-1.5-.8-3.3-1.2-5.2-1.4L12 7.6l-1.7 6.8c-1.9.2-3.7.6-5.2 1.4z"/><path opacity=".55" d="M8.8 17.1c0 1.9 1.3 3.5 3.1 4.2-.4-1.1.1-2.2 1.3-2.5 1.5-.4 2.4-.9 2.6-2.3-2.1.9-4.9 1.1-7 .6z"/></svg>',
-  code: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>',
-  folder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>',
+// A framework's mark is its real logo (logos.js, MullionLogos) on a tile.
+// Kinds with no logo — a plain static folder, an unrecognised project, and
+// Slim, whose logo isn't in the sets Mullion ships — keep a brand-tinted
+// glyph: key → [colour, monogram or small inline SVG in currentColor].
+const FW_GLYPH = {
+  slim: ['#74a045', 'S'],
+  static: ['var(--muted)', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>'],
+  unknown: ['var(--faint)', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>'],
 };
-const FW = {
-  laravel: ['#ff2d20', 'L'], symfony: ['var(--text)', 'sf'], wordpress: ['#21759b', 'W'],
-  drupal: ['#0678be', 'D'], codeigniter: ['#ee4623', 'CI'], yii: ['#40b3d8', 'Yii'],
-  cakephp: ['#d33c43', 'C'], slim: ['#74a045', 'S'], php: ['#777bb3', 'php'],
-  nuxt: ['#00c16a', FW_SVG.nuxt], next: ['var(--text)', 'N'], vue: ['#42b883', FW_SVG.vue],
-  react: ['#149eca', FW_SVG.react], svelte: ['#ff3e00', 'S'], sveltekit: ['#ff3e00', 'SK'],
-  astro: ['#bc52ee', FW_SVG.astro], angular: ['#dd0031', FW_SVG.angular], vite: ['#8b5cf6', FW_SVG.vite],
-  remix: ['var(--text)', 'R'], gatsby: ['#663399', 'G'], solid: ['#446b9e', 'S'], qwik: ['#18b6f6', 'Q'],
-  express: ['var(--muted)', 'ex'], nest: ['#e0234e', 'N'], node: ['#5fa04e', FW_SVG.node],
-  static: ['var(--muted)', FW_SVG.code], unknown: ['var(--faint)', FW_SVG.folder],
-};
-function fwMark(icon, big) {
-  const m = FW[icon] || FW.unknown;
-  const svg = m[1].startsWith('<svg');
+// size: '' (card), 'lg' (project header) or 'xs' (project tab).
+function fwMark(key, size) {
+  const cls = 'fw-mark' + (size ? ' ' + size : '');
+  const logo = MullionLogos.img(key);
+  if (logo) return `<span class="${cls}" aria-hidden="true">${logo}</span>`;
+  const m = FW_GLYPH[key] || FW_GLYPH.unknown;
   let style = '--fw:' + m[0];
-  if (!svg && m[1].length > 2) style += '; font-size:' + (big ? 15 : 12) + 'px';
-  return `<span class="fw-mark${big ? ' lg' : ''}" style="${style}" aria-hidden="true">${m[1]}</span>`;
+  if (!m[1].startsWith('<svg') && m[1].length > 2) style += '; font-size:' + (size === 'lg' ? 15 : 12) + 'px';
+  return `<span class="${cls} glyph" style="${style}" aria-hidden="true">${m[1]}</span>`;
 }
 
 /* ── sites page ────────────────────────────────────────────── */
@@ -3556,7 +3581,7 @@ function siteCard(x) {
     : `<a href="${esc(scheme + h)}" target="_blank" title="open ${esc(scheme + h)}">${esc(h)}</a>`).join('') + '</div>' : '';
   return `<div class="site-card${x.pinned ? ' pinned' : ''}" data-name="${esc(x.name)}">
     <div class="sc-head">
-      ${fwMark((x.detect || {}).icon)}
+      ${fwMark(MullionLogos.site(x))}
       <div class="sc-title"><button type="button" class="sc-name" data-a="manage" title="Open the ${esc(x.name)} project page (⌘/Ctrl-click: new tab)">${esc(x.name)}</button>${hostLink(x)}</div>
       <button class="icon-btn${x.pinned ? ' pin-on' : ''}" data-a="pin" title="${x.pinned ? 'Unpin' : 'Pin to the top'}">${I.star}</button>
     </div>
@@ -3959,7 +3984,7 @@ function renderTabStrip() {
     const on = onProject && t.id === activeTabId;
     return `<div class="ptab${on ? ' active' : ''}" role="tab" tabindex="0" draggable="true"
         aria-selected="${on}" data-tab="${t.id}" title="${esc(t.name)}">
-      ${fwMark(x && x.detect ? x.detect.icon : 'unknown', false).replace('fw-mark', 'fw-mark xs')}
+      ${fwMark(x ? MullionLogos.site(x) : 'unknown', 'xs')}
       <span class="nm">${esc(t.name)}</span>${watchAlerts && watchAlerts.has(t.name) ? '<span class="wdot" title="new exceptions — see the Watch tab"></span>' : ''}
       <span class="x" data-close="${t.id}" title="Close tab" role="button">${X_ICON}</span></div>`;
   }).join('');
@@ -4120,7 +4145,7 @@ function renderProjectHeader() {
   lastProjectSig = sig;
   renderTabStrip();
   if (!x) {
-    head.innerHTML = fwMark('unknown', true) + `<div class="t"><div class="nm">${esc(currentProject)}</div>` +
+    head.innerHTML = fwMark('unknown', 'lg') + `<div class="t"><div class="nm">${esc(currentProject)}</div>` +
       '<span class="muted">No site with this name is linked any more.</span></div>';
     $('page-title').textContent = currentProject;
     $('page-sub').textContent = 'Not linked';
@@ -4128,7 +4153,7 @@ function renderProjectHeader() {
   }
   const d = x.detect || {};
   const st = siteStatus(x);
-  head.innerHTML = fwMark(d.icon, true) + `<div class="t">
+  head.innerHTML = fwMark(MullionLogos.site(x), 'lg') + `<div class="t">
       <div class="nm">${esc(x.name)}</div>
       ${hostLink(x)}
       <div class="sc-badges">${siteBadges(x)}</div>
@@ -4590,9 +4615,10 @@ function renderPorts() {
     if (!rows.length) continue;
     html += `<tr class="grp"><td colspan="5">${label}</td></tr>`;
     for (const [p, i] of rows) {
+      const logo = MullionLogos.img(MullionLogos.engine(p.kind, p.service));
       const held = !p.heldBy ? '—' : p.heldBy === 'mullion' ? 'Mullion' : esc(p.heldBy);
       html += `<tr class="${p.conflict ? 'conflict' : ''}">
-        <td><span style="font-weight:600">${p.conflict ? I.warn : ''}${esc(p.service)}</span>${p.note ? `<span class="port-note">${esc(p.note)}</span>` : ''}</td>
+        <td><div class="port-svc">${logo ? `<span class="port-logo">${logo}</span>` : ''}<div><span style="font-weight:600">${p.conflict ? I.warn : ''}${esc(p.service)}</span>${p.note ? `<span class="port-note">${esc(p.note)}</span>` : ''}</div></div></td>
         <td class="mono" style="font-weight:650">${p.port}</td>
         <td>${portStatus(p)}</td>
         <td class="${p.conflict && p.heldBy && p.heldBy !== 'mullion' ? '' : 'muted'}">${held}</td>

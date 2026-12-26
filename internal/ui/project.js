@@ -229,21 +229,19 @@
     tag: I('<path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><circle cx="7" cy="7" r="1.2"/>'),
   };
 
-  // Framework marks: brand colour + a short glyph.
+  // The mark is the framework's real logo (logos.js — shared with the
+  // panel's site cards). A kind with no logo (static, unknown, Slim)
+  // keeps a brand-tinted glyph.
   const MARKS = {
-    laravel: ['#FF2D20', 'L'], symfony: ['#7e8794', 'Sf'], wordpress: ['#21759B', 'W'],
-    drupal: ['#0678BE', 'D'], codeigniter: ['#DD4814', 'CI'], yii: ['#40B3D8', 'Yii'],
-    cakephp: ['#D33C43', 'C'], slim: ['#719E40', 'S'], php: ['#777BB4', 'php'],
-    nuxt: ['#00C16A', 'N'], next: ['#8b93a6', 'N'], vue: ['#42B883', 'V'], react: ['#1ea7c9', 'R'],
-    svelte: ['#FF3E00', 'S'], sveltekit: ['#FF3E00', 'SK'], astro: ['#BC52EE', 'A'],
-    angular: ['#DD0031', 'A'], vite: ['#646CFF', 'V'], remix: ['#8b93a6', 'R'],
-    gatsby: ['#663399', 'G'], solid: ['#446b9e', 'S'], qwik: ['#AC7EF4', 'Q'],
-    express: ['#8b93a6', 'ex'], nest: ['#E0234E', 'N'], node: ['#5FA04E', 'JS'],
-    static: ['#8b93a6', '</>'], unknown: ['#8b93a6', '?'],
+    slim: ['#719E40', 'S'], static: ['#8b93a6', '</>'], unknown: ['#8b93a6', '?'],
   };
-  function markHTML(icon) {
-    const m = MARKS[icon] || MARKS.unknown;
-    return `<div class="mp-mark" style="--mp-fw:${m[0]}">${esc(m[1])}</div>`;
+  function markHTML(site) {
+    const L = window.MullionLogos;
+    const key = L ? L.site(site) : (site.detect || {}).icon;
+    const logo = L ? L.img(key) : '';
+    if (logo) return `<div class="mp-mark" aria-hidden="true">${logo}</div>`;
+    const m = MARKS[key] || MARKS.unknown;
+    return `<div class="mp-mark glyph" style="--mp-fw:${m[0]}" aria-hidden="true">${esc(m[1])}</div>`;
   }
 
   /* ════════════════════════════════════════════════════════════════
@@ -484,7 +482,7 @@
     els.hero.innerHTML = `${info.prodMode ? `<div class="mp-prod-banner">${ICON.bolt}<span><b>Production-like mode</b> — code changes won't show until you turn it off${isPHP() ? ' or reset OPcache' : ''}.</span><span class="spacer"></span>
         ${isPHP() && info.php ? '<button class="sm" data-hero="opreset">Reset OPcache</button>' : ''}<button class="sm" data-hero="prodoff">Turn off</button></div>` : ''}
       <div class="mp-hero-top">
-        ${markHTML(d.icon)}
+        ${markHTML(info)}
         <div class="mp-title">
           <div class="mp-name">${esc(info.name)}</div>
           <div class="mp-facts">${facts.join('')}${versionChip()}</div>
@@ -2830,7 +2828,7 @@
       (st.cacheDb !== st.db ? ` · ${fmtNum(inf.cacheKeys)}${inf.more ? '+' : ''} in db${st.cacheDb} (cache)` : '') : '';
     let html = `
       <section class="card">
-        <div class="card-head">${ICON.cache}<h2>Redis</h2><span class="hint">${esc(keysNote)}</span><span class="spacer"></span>
+        <div class="card-head">${window.MullionLogos && MullionLogos.has('redis') ? `<span class="logo-tile" aria-hidden="true" style="width:32px;height:32px">${MullionLogos.img('redis')}</span>` : ICON.cache}<h2>Redis</h2><span class="hint">${esc(keysNote)}</span><span class="spacer"></span>
           ${plan.length ? `<button class="sm primary" data-id="mp-c-use">Use Redis in this project…</button>` : (st.usesRedis ? '<span class="mp-state running">using Redis</span>' : '')}
           ${inf.running ? `<button class="sm mp-btn-ic" data-id="mp-c-admin">${ICON.open}phpRedisAdmin</button>` : ''}
           ${inf.running ? `<button class="sm danger" data-id="mp-c-flush">Flush this project's cache…</button>` : ''}
