@@ -40,3 +40,11 @@ func TestOctaneWorkerLimits(t *testing.T) {
 		t.Errorf("limits = %d..%d", DefaultOctaneWorkers, MaxOctaneWorkers)
 	}
 }
+
+func TestWorkerCountIsClamped(t *testing.T) {
+	for in, want := range map[int]int{-5: DefaultOctaneWorkers, 0: DefaultOctaneWorkers, 1: 1, 64: 64, 65: 64, 100000: 64} {
+		if got := (Franken{Workers: in}).WorkerCount(); got != want {
+			t.Errorf("Workers %d -> %d, want %d", in, got, want)
+		}
+	}
+}

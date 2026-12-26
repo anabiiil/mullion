@@ -64,19 +64,16 @@ var octaneInstallCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		if _, _, err := octanePlan(info.Octane, octaneWorkers, cmd.Flags().Changed("workers"),
+			octaneWatch, cmd.Flags().Changed("watch")); err != nil {
+			return err // before Composer runs for minutes
+		}
 		if !info.Octane.Installed {
 			fmt.Printf("Running: composer require laravel/octane (in %s)\n", site.Path)
 			if err := a.InstallOctane(cmd.Context(), site.Name, func(b []byte) { os.Stdout.Write(b) }); err != nil {
 				return err
 			}
-			// Composer ran for as long as it took: whatever was saved to
-			// config.json meanwhile (another command, the panel) must not
-			// be overwritten by this process's older copy, so start again
-			// from what is on disk.
-			a = mustApp()
-			if site, err = octaneSite(a, []string{site.Name}); err != nil {
-				return err
-			}
+			// InstallOctane read the state from disk again when Composer was done.
 			if info, err = a.FrankenInfo(site.Name); err != nil {
 				return err
 			}
@@ -183,6 +180,13 @@ func octaneSite(a *app.App, args []string) (*config.Site, error) {
 	return site, nil
 }
 
+// octanePlan is octaneSettings checked: the worker count has to be valid
+// before anything slow (Composer) starts.
+func octanePlan(cur app.OctaneInfo, workers int, workersGiven bool, watch, watchGiven bool) (int, bool, error) {
+	w, wa := octaneSettings(cur, workers, workersGiven, watch, watchGiven)
+	return w, wa, app.ValidateOctaneWorkers(w)
+}
+
 // octaneSettings is the worker count and auto reload setting to apply:
 // what was given, else what the site has now.
 func octaneSettings(cur app.OctaneInfo, workers int, workersGiven bool, watch, watchGiven bool) (int, bool) {
@@ -197,7 +201,10 @@ func octaneSettings(cur app.OctaneInfo, workers int, workersGiven bool, watch, w
 }
 
 func octaneTurnOn(cmd *cobra.Command, a *app.App, name string, cur app.OctaneInfo, workers int, workersGiven bool, watch, watchGiven bool) error {
-	w, wa := octaneSettings(cur, workers, workersGiven, watch, watchGiven)
+	w, wa, err := octanePlan(cur, workers, workersGiven, watch, watchGiven)
+	if err != nil {
+		return err
+	}
 	if err := a.EnableOctane(cmd.Context(), name, w, wa, func(s string) { fmt.Println(s) }); err != nil {
 		return err
 	}
@@ -232,7 +239,7 @@ func octaneStatus(args []string) error {
 func octaneStatusLines(site string, info app.FrankenInfo) []string {
 	o := info.Octane
 	var out []string
-	add := func(label, value string) { out = append(out, fmt.Sprintf("%-12s%s", label+":", value)) }
+	add := func(label, value string) { out = append(out, fmt.Sprintf("%-13s%s", label+":", value)) }
 	add("site", site)
 	switch {
 	case info.Server != "frankenphp":

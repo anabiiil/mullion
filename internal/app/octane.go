@@ -144,7 +144,13 @@ func (a *App) octaneInfo(s config.Site) OctaneInfo {
 		WatchSupported: lock.OctaneInstalled && octaneWatchSupported(lock.OctaneVersion),
 		Workers:        f.WorkerCount(),
 	}
+	if why := frankenphp.WatchFallback(a.Paths, s.Name); why != "" && s.OnFranken() && s.Franken != nil && s.Franken.Worker {
+		// The server was started without --watch although it was asked for.
+		info.WatchSupported = false
+		info.WatchNote = "Auto reload is off: " + why
+	}
 	switch {
+	case info.WatchNote != "":
 	case lock.OctaneInstalled && !info.WatchSupported:
 		info.WatchNote = fmt.Sprintf("Auto reload needs Octane %s or newer (%s is installed) — run: composer update laravel/octane",
 			octaneWatchMin, lock.OctaneVersion)
@@ -217,8 +223,8 @@ func octaneLaravelMajor(locked, constraint string) int {
 	return best
 }
 
-// validOctaneWorkers checks a worker count.
-func validOctaneWorkers(n int) error {
+// ValidateOctaneWorkers checks a worker count (1 to config.MaxOctaneWorkers).
+func ValidateOctaneWorkers(n int) error {
 	if n < 1 || n > config.MaxOctaneWorkers {
 		return fmt.Errorf("workers must be between 1 and %d (got %d)", config.MaxOctaneWorkers, n)
 	}
@@ -230,12 +236,19 @@ func validOctaneWorkers(n int) error {
 // from what its server runs with, and a classic one is left alone. The
 // site must already be on FrankenPHP; both settings are kept while
 // worker mode is off.
+//
+// The state is read from disk again once the lock is held (another
+// command or the panel may have saved meanwhile), so a caller's state
+// must be saved already.
 func (a *App) SetOctane(name string, workers int, watch bool) error {
-	if err := validOctaneWorkers(workers); err != nil {
+	if err := ValidateOctaneWorkers(workers); err != nil {
 		return err
 	}
 	frankenMu.Lock()
 	defer frankenMu.Unlock()
+	if err := a.reloadState(); err != nil {
+		return err
+	}
 	return a.setOctane(name, workers, watch)
 }
 
@@ -254,13 +267,18 @@ func (a *App) setOctane(name string, workers int, watch bool) error {
 
 // EnableOctane puts a site in worker mode (switching it to FrankenPHP
 // when it is not there yet) with the given worker count and auto reload
-// setting, applying once, so the server starts with them.
+// setting, applying once, so the server starts with them. As for
+// SetOctane, the state is read from disk after the lock is taken, so a
+// caller's state must be saved already.
 func (a *App) EnableOctane(ctx context.Context, name string, workers int, watch bool, progress func(string)) error {
-	if err := validOctaneWorkers(workers); err != nil {
+	if err := ValidateOctaneWorkers(workers); err != nil {
 		return err
 	}
 	frankenMu.Lock()
 	defer frankenMu.Unlock()
+	if err := a.reloadState(); err != nil {
+		return err
+	}
 	if err := a.withoutApply(func() error {
 		return a.setSiteServer(ctx, name, frankenServer, "", true, progress, false)
 	}); err != nil {
@@ -301,6 +319,10 @@ func (a *App) ReloadOctane(name string) error {
 // to be able to take Octane; anything else is left to Composer, whose
 // error is returned as is. It does not change the site's server: turning
 // worker mode on is the caller's next step.
+//
+// Composer can run for minutes, so once it has succeeded the state is
+// read from disk again, to be current for that next step; the caller's
+// state must be saved before calling.
 func (a *App) InstallOctane(ctx context.Context, name string, onOutput func([]byte)) error {
 	site := a.State.FindSite(name)
 	if site == nil {
@@ -313,5 +335,11 @@ func (a *App) InstallOctane(ctx context.Context, name string, onOutput func([]by
 	if !info.CanInstall {
 		return errors.New(info.InstallNote)
 	}
-	return a.InstallPackage(ctx, site.Name, "composer", "laravel/octane", "", false, onOutput)
+	if err := a.InstallPackage(ctx, site.Name, "composer", "laravel/octane", "", false, onOutput); err != nil {
+		return err
+	}
+	if err := a.reloadState(); err != nil {
+		return fmt.Errorf("laravel/octane is installed, but the state could not be read again: %w", err)
+	}
+	return nil
 }

@@ -234,10 +234,14 @@ const (
 	MaxOctaneWorkers     = 64
 )
 
-// WorkerCount is the number of workers worker mode starts.
+// WorkerCount is the number of workers worker mode starts: a hand-edited
+// config can't ask for more than MaxOctaneWorkers.
 func (f Franken) WorkerCount() int {
-	if f.Workers <= 0 {
+	switch {
+	case f.Workers <= 0:
 		return DefaultOctaneWorkers
+	case f.Workers > MaxOctaneWorkers:
+		return MaxOctaneWorkers
 	}
 	return f.Workers
 }

@@ -81,3 +81,41 @@ func TestOctaneSiteAloneIsStatus(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestOctaneStatusLabelsAreAligned(t *testing.T) {
+	info := app.FrankenInfo{
+		Server: "frankenphp", Worker: true, Tag: "v1.14.0", Port: 44001, Running: true,
+		Octane: app.OctaneInfo{Installed: true, Version: "2.28.0", Laravel: "13.49.0",
+			Watch: true, WatchSupported: true, Workers: 3},
+	}
+	lines := octaneStatusLines("blog", info)
+	for _, want := range []string{
+		"site:        blog",
+		"server:      FrankenPHP v1.14.0 in worker mode (running on 127.0.0.1:44001)",
+		"octane:      laravel/octane 2.28.0 (Laravel 13.49.0)",
+		"workers:     3",
+		"auto reload: on (the workers restart when you edit code)",
+	} {
+		found := false
+		for _, l := range lines {
+			found = found || l == want
+		}
+		if !found {
+			t.Errorf("no line %q in:\n%s", want, strings.Join(lines, "\n"))
+		}
+	}
+}
+
+// Workers are checked before Composer runs for minutes.
+func TestOctanePlanRefusesBadWorkers(t *testing.T) {
+	cur := app.OctaneInfo{Workers: 2, Watch: true}
+	if _, _, err := octanePlan(cur, 65, true, true, false); err == nil {
+		t.Error("65 workers accepted")
+	}
+	if _, _, err := octanePlan(cur, 0, true, true, false); err == nil {
+		t.Error("an explicit 0 accepted")
+	}
+	if w, wa, err := octanePlan(cur, 0, false, true, false); err != nil || w != 2 || !wa {
+		t.Errorf("nothing given: %d %v %v", w, wa, err)
+	}
+}

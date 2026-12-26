@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -198,6 +199,7 @@ func TestSetOctaneValidatesAndSaves(t *testing.T) {
 func TestSetOctaneNeedsFranken(t *testing.T) {
 	a, _ := frankenTestApp(t)
 	addLaravelSite(t, a, "shop", "")
+	saveState(t, a)
 	err := a.SetOctane("shop", 3, true)
 	if err == nil || !strings.Contains(err.Error(), "FrankenPHP") {
 		t.Fatalf("err = %v", err)
@@ -255,6 +257,7 @@ func TestOctaneSettingsSurviveWorkerToggle(t *testing.T) {
 	if err := a.SetSiteServer(ctx, "shop", "frankenphp", "", false, nil); err != nil {
 		t.Fatal(err)
 	}
+	s = a.State.FindSite("shop") // SetOctane read the state again
 	if s.Franken.Worker || s.Franken.Workers != 9 || !s.Franken.NoWatch {
 		t.Fatalf("after off: %+v", s.Franken)
 	}
@@ -283,6 +286,7 @@ func TestEnableOctane(t *testing.T) {
 	a, _ := frankenTestApp(t)
 	dir := addLaravelSite(t, a, "shop", "")
 	writeLock(t, dir, "laravel/framework=v11.3.0", "laravel/octane=v2.28.0")
+	saveState(t, a)
 	if err := a.EnableOctane(context.Background(), "shop", 4, false, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -301,6 +305,7 @@ func TestEnableOctane(t *testing.T) {
 func TestEnableOctaneRefusedWithoutOctane(t *testing.T) {
 	a, _ := frankenTestApp(t)
 	addLaravelSite(t, a, "shop", "")
+	saveState(t, a)
 	err := a.EnableOctane(context.Background(), "shop", 2, true, nil)
 	if err == nil || !errors.Is(err, errOctaneMissing) {
 		t.Fatalf("err = %v", err)
@@ -408,5 +413,129 @@ func TestInstallOctaneRunsComposerRequire(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "laravel/octane") {
 		t.Errorf("output not streamed: %q", out.String())
+	}
+}
+
+// otherSiteOnDisk adds a site to the saved state behind the App's back, as
+// another process (the panel, another mullion command) would.
+func otherSiteOnDisk(t *testing.T, a *App) {
+	t.Helper()
+	st, err := config.Load(a.Paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.AddSite(config.Site{Name: "other", Path: t.TempDir()})
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func siteOnDisk(t *testing.T, a *App, name string) *config.Site {
+	t.Helper()
+	st, err := config.Load(a.Paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st.FindSite(name)
+}
+
+// A change saved by someone else while this App waited (for the lock, for
+// Composer) must not be overwritten by its older copy.
+func TestSetOctaneKeepsChangesSavedMeanwhile(t *testing.T) {
+	a, _, _ := octaneSite(t, "v2.28.0")
+	otherSiteOnDisk(t, a)
+	if err := a.SetOctane("shop", 6, false); err != nil {
+		t.Fatal(err)
+	}
+	if siteOnDisk(t, a, "other") == nil {
+		t.Fatal("SetOctane saved an old copy over a site added meanwhile")
+	}
+	if f := siteOnDisk(t, a, "shop").Franken; f.Workers != 6 || !f.NoWatch {
+		t.Errorf("settings = %+v", f)
+	}
+}
+
+func TestEnableOctaneKeepsChangesSavedMeanwhile(t *testing.T) {
+	a, _ := frankenTestApp(t)
+	dir := addLaravelSite(t, a, "shop", "")
+	writeLock(t, dir, "laravel/framework=v11.3.0", "laravel/octane=v2.28.0")
+	saveState(t, a)
+	otherSiteOnDisk(t, a)
+	if err := a.EnableOctane(context.Background(), "shop", 3, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if siteOnDisk(t, a, "other") == nil {
+		t.Fatal("EnableOctane saved an old copy over a site added meanwhile")
+	}
+	if f := siteOnDisk(t, a, "shop").Franken; f == nil || !f.Worker || f.Workers != 3 {
+		t.Errorf("settings = %+v", f)
+	}
+}
+
+// Composer can run for minutes: the App is current again when it is done.
+func TestInstallOctaneReloadsStateAfterComposer(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake php is a shell script")
+	}
+	a, _ := frankenTestApp(t)
+	dir := addLaravelSite(t, a, "shop", "")
+	writeComposerJSON(t, dir, `{"require":{"laravel/framework":"^11.0"}}`)
+	a.State.FindSite("shop").PHP = "8.3.26"
+	saveState(t, a)
+	phpDir := a.Paths.PhpVersionDir("8.3.26")
+	os.MkdirAll(phpDir, 0o755)
+	os.WriteFile(filepath.Join(phpDir, phpver.PhpExeName), []byte("#!/bin/sh\necho composing\n"), 0o755)
+	phar := composer.PharPath(a.Paths)
+	os.MkdirAll(filepath.Dir(phar), 0o755)
+	os.WriteFile(phar, []byte("phar"), 0o644)
+
+	added := false
+	err := a.InstallOctane(context.Background(), "shop", func([]byte) {
+		if !added { // while Composer runs
+			added = true
+			otherSiteOnDisk(t, a)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.State.FindSite("other") == nil {
+		t.Fatal("the App still holds its pre-Composer state")
+	}
+	// What the caller does next keeps it.
+	writeLock(t, dir, "laravel/framework=v11.3.0", "laravel/octane=v2.28.0")
+	if err := a.EnableOctane(context.Background(), "shop", 2, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if siteOnDisk(t, a, "other") == nil {
+		t.Fatal("enabling after the install lost the site added meanwhile")
+	}
+}
+
+func TestValidateOctaneWorkers(t *testing.T) {
+	for n, ok := range map[int]bool{-1: false, 0: false, 1: true, 2: true, 64: true, 65: false} {
+		if err := ValidateOctaneWorkers(n); (err == nil) != ok {
+			t.Errorf("ValidateOctaneWorkers(%d) = %v", n, err)
+		}
+	}
+}
+
+// A server that had to start without the watcher says so.
+func TestOctaneInfoSaysWhenTheServerFellBack(t *testing.T) {
+	a, _, _ := octaneSite(t, "v2.28.0")
+	if info, _ := a.FrankenInfo("shop"); info.Octane.WatchNote != "" || !info.Octane.WatchSupported {
+		t.Fatalf("before: %+v", info.Octane)
+	}
+	// A running server (this process's pid) and the marker Ensure leaves.
+	if err := os.WriteFile(frankenphp.PidPath(a.Paths, "shop"), []byte(strconv.Itoa(os.Getpid())), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(a.Paths.PidsDir(), "franken-shop.nowatch")
+	if err := os.WriteFile(marker, []byte("this FrankenPHP build has no file watcher (watcher support is not enabled)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	info, _ := a.FrankenInfo("shop")
+	if !strings.Contains(info.Octane.WatchNote, "no file watcher") || info.Octane.WatchSupported {
+		t.Errorf("octane = %+v", info.Octane)
 	}
 }

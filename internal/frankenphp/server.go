@@ -54,8 +54,9 @@ func caddyfilePath(paths pmdir.Paths, site string) string {
 	return filepath.Join(paths.FrankenDir(), "sites", site, "Caddyfile")
 }
 
-// readyTimeout is how long a fresh server gets to open its port.
-const readyTimeout = 30 * time.Second
+// readyTimeout is how long a fresh server gets to open its port. A
+// variable so tests can shorten it.
+var readyTimeout = 30 * time.Second
 
 // stopGrace is how long Stop waits after the polite kill before forcing
 // it. A variable so tests can shorten it.
@@ -125,6 +126,37 @@ func ensure(r Run) (int, error) {
 		return 0, fmt.Errorf("port %d for %s's FrankenPHP server is in use by another program", port, site)
 	}
 
+	logPath := LogPath(paths, site)
+	logStart := fileSize(logPath)
+	err = launch(r, confPath, hash)
+	if err != nil && r.Worker && r.Watch && noWatcherInLog(logPath, logStart) {
+		// This FrankenPHP is built without the file watcher (its `nowatcher`
+		// build tag: the worker's watch directive is refused). Auto reload
+		// is a convenience, so the site comes up without it. The hash of
+		// what was asked for stays recorded, so the next Ensure doesn't
+		// restart the server over and over; WatchFallback says why.
+		appendLog(logPath, "mullion: this FrankenPHP has no file watcher ("+watcherMissingMsg+"); starting `artisan octane:frankenphp` again without --watch")
+		without := r
+		without.Watch = false
+		if waitPortFree(port, 10*time.Second) {
+			err = launch(without, confPath, hash)
+		}
+		if err == nil {
+			_ = os.WriteFile(noWatchFile(paths, site), []byte(watcherMissingReason+"\n"), 0o644)
+		}
+	} else if err == nil {
+		_ = os.Remove(noWatchFile(paths, site))
+	}
+	if err != nil {
+		return 0, err
+	}
+	return port, nil
+}
+
+// launch starts the site's server with r as it is and waits for its port,
+// recording hash once it is up. The caller holds the site lock.
+func launch(r Run, confPath, hash string) error {
+	paths, site, port := r.Paths, r.Site.Name, r.Site.Port
 	var argv []string
 	env := withoutPHPIni(os.Environ())
 	// Caddy reads XDG_* first on every OS: give each site its own data
@@ -172,7 +204,7 @@ func ensure(r Run) (int, error) {
 	logPath := LogPath(paths, site)
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer logFile.Close()
 	desc := "frankenphp run"
@@ -192,7 +224,7 @@ func ensure(r Run) (int, error) {
 	// on Windows.
 	proc.DetachHiddenConsole(cmd)
 	if err := cmd.Start(); err != nil {
-		return 0, fmt.Errorf("starting %s's FrankenPHP server: %w", site, err)
+		return fmt.Errorf("starting %s's FrankenPHP server: %w", site, err)
 	}
 	pid := cmd.Process.Pid
 	// Reap it in the background and record how it ended: a server that
@@ -212,7 +244,7 @@ func ensure(r Run) (int, error) {
 	}()
 	if err := os.WriteFile(PidPath(paths, site), []byte(strconv.Itoa(pid)), 0o644); err != nil {
 		killTree(pid)
-		return 0, err
+		return err
 	}
 
 	deadline := time.Now().Add(readyTimeout)
@@ -220,7 +252,7 @@ func ensure(r Run) (int, error) {
 		select {
 		case <-exited:
 			removePidFile(paths, site, pid)
-			return 0, fmt.Errorf("%s's FrankenPHP server exited — last log lines:\n%s(full log: %s)",
+			return fmt.Errorf("%s's FrankenPHP server exited — last log lines:\n%s(full log: %s)",
 				site, logTail(logPath), logPath)
 		default:
 		}
@@ -228,9 +260,9 @@ func ensure(r Run) (int, error) {
 			// Recorded only once it is up: a failed start must not look
 			// current to the next Ensure.
 			if err := os.WriteFile(hashFile(paths, site), []byte(hash), 0o644); err != nil {
-				return 0, err
+				return err
 			}
-			return port, nil
+			return nil
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
@@ -240,7 +272,7 @@ func ensure(r Run) (int, error) {
 		waitGone(pid, 5*time.Second)
 	}
 	removePidFile(paths, site, pid)
-	return 0, fmt.Errorf("%s's FrankenPHP server did not open port %d within %s — last log lines:\n%s(full log: %s)",
+	return fmt.Errorf("%s's FrankenPHP server did not open port %d within %s — last log lines:\n%s(full log: %s)",
 		site, port, readyTimeout, logTail(logPath), logPath)
 }
 
@@ -344,6 +376,7 @@ func stop(paths pmdir.Paths, site string) {
 	}
 	_ = os.Remove(PidPath(paths, site))
 	_ = os.Remove(hashFile(paths, site))
+	_ = os.Remove(noWatchFile(paths, site))
 }
 
 // waitGone waits up to timeout for pid to exit and reports whether it did.
