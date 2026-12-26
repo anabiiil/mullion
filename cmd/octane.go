@@ -69,7 +69,14 @@ var octaneInstallCmd = &cobra.Command{
 			if err := a.InstallOctane(cmd.Context(), site.Name, func(b []byte) { os.Stdout.Write(b) }); err != nil {
 				return err
 			}
-			// The lock changed on disk: read the state again.
+			// Composer ran for as long as it took: whatever was saved to
+			// config.json meanwhile (another command, the panel) must not
+			// be overwritten by this process's older copy, so start again
+			// from what is on disk.
+			a = mustApp()
+			if site, err = octaneSite(a, []string{site.Name}); err != nil {
+				return err
+			}
 			if info, err = a.FrankenInfo(site.Name); err != nil {
 				return err
 			}

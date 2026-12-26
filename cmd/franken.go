@@ -111,6 +111,13 @@ func serverStatus(a *app.App, name string) error {
 		fmt.Printf("php:      %s\n", info.PHPVersion)
 	}
 	fmt.Printf("mode:     %s\n", mode)
+	if info.Worker {
+		reload := "off"
+		if info.Octane.Watch && info.Octane.WatchNote == "" {
+			reload = "on"
+		}
+		fmt.Printf("workers:  %d (auto reload %s — more: mullion octane %s)\n", info.Octane.Workers, reload, name)
+	}
 	fmt.Printf("state:    %s on 127.0.0.1:%d\n", state, info.Port)
 	fmt.Printf("log:      %s\n", info.Log)
 	return nil
