@@ -649,7 +649,11 @@ site's own links (`https://shop.test/...`) are rewritten to the public
 address. The share ends at its time even if the laptop slept, and with
 **Stop** on its card, `mullion share stop`, the panel's or tray's Stop
 or `mullion stop`, unlinking or renaming the site, turning its HTTPS on
-or off, changing the TLD, or uninstalling Mullion. It does not come back
+or off, switching a frontend site between dev server and build, turning
+production-like mode on or off, a `mullion up` that changes its HTTPS or
+build folder, changing the TLD, or uninstalling Mullion. The terminal
+and the panel say "The public link was ended" when a change did that.
+A share can't start while `mullion up` sets the site up. It does not come back
 after the computer restarts (`mullion restart` keeps it running).
 
 **Everything in the site's web root is shared**, not only the pages you
@@ -1133,3 +1137,8 @@ output with bug reports.
 ## License
 
 [MIT](LICENSE) © 2026 Abdelrahman Nabil
+
+The binary also contains open-source Go modules (cobra, pflag, mousetrap,
+go-yaml) and the Go standard library under their own licences; they are
+reproduced in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), which
+also points to the licences of the panel's logos and terminal.

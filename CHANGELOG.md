@@ -46,7 +46,11 @@ All notable changes to Mullion. Versions follow [semantic versioning](https://se
   2 workers, auto reload on). `mullion server <site>` shows the worker
   count and auto reload. Existing sites in worker mode restart once after
   the upgrade, because they now start with `--workers` and `--watch`;
-  classic FrankenPHP and PHP-FPM sites are not restarted.
+  classic FrankenPHP and PHP-FPM sites are not restarted. **Their worker
+  count drops:** they used to start without `--workers`, so Octane ran
+  twice as many workers as the computer has CPU cores; they now run 2.
+  Set the number you want with `mullion octane on --workers N` (or
+  Settings → Server → Workers).
 
 - **`mullion.yml`: a project file teammates apply with `mullion up`.**
   The file says which PHP, Node, server (PHP-FPM, FrankenPHP or Octane),
@@ -115,9 +119,19 @@ All notable changes to Mullion. Versions follow [semantic versioning](https://se
     web root (`*.sql`, `*.sqlite`, keys, backups) need a confirmation that
     names them, and Mullion's own folder or your home folder can't be
     shared. Cloudflare decrypts the traffic on its way through.
-  - Turning a shared site's HTTPS on or off, and the panel's and tray's
-    Stop, end its share; a second start of the same site is refused, and
-    Stop also cancels a share that is still starting.
+  - Anything that changes what a shared site serves ends its share:
+    HTTPS on or off, rename, unlink, switching between dev server and
+    build, production-like mode, and a `mullion up` that changes HTTPS or
+    the build folder (its plan says so). The terminal and the panel say
+    "The public link was ended". The panel's and tray's Stop end shares
+    too; a share can't start while `mullion up` runs on the site; a
+    second start of the same site is refused, and Stop also cancels a
+    share that is still starting.
+
+- **Third-party notices.** `THIRD_PARTY_NOTICES.md` holds the licences of
+  the Go modules built into `mullion` (cobra, pflag, mousetrap, go-yaml
+  with its NOTICE) and of the Go standard library, and points to the
+  licences of the panel's logos and terminal.
 
 ### Fixed
 
