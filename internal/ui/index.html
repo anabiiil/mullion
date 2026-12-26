@@ -5785,6 +5785,19 @@ async function waitForLinkedSite(path, ms) {
 // linkNote is the link job's note (the default server could not be used,
 // so the site stayed on PHP-FPM), as a suffix for the toast.
 const linkNote = result => (result && result.note ? ' — ' + result.note : '');
+// offerProjectFile: the linked folder has a mullion.yml. Linking never
+// applies it; this offers to review its plan (the project page's
+// Settings → Project file card, where Apply shows every command first).
+async function offerProjectFile(name) {
+  const ok = await confirmModal({
+    title: 'This project has a mullion.yml',
+    message: `It says which PHP, server, database, services and setup commands <span class="mono">${esc(name)}</span> needs. Nothing in it has run. Review its plan now?`,
+    confirmText: 'Review the plan', cancelText: 'Not now',
+  });
+  if (!ok) return;
+  const t = openProjectTab(name, false);
+  if (t && t.inst && typeof t.inst.showTab === 'function') { try { t.inst.showTab('settings'); } catch {} }
+}
 function linkProject(pathId, nameId) {
   return async () => {
     // Explorer's "Copy as path" wraps the path in quotes (the server
@@ -5817,10 +5830,13 @@ function linkProject(pathId, nameId) {
       const res = await followLinkJob(link.job, Math.max(0, LINK_BUSY_MS - (Date.now() - started)), onStatus);
       if (res.done) {
         toast(res.error ? 'Linked ' + link.url + ', but setting it up failed: ' + res.error : 'Linked: ' + link.url + linkNote(res.result));
+        closeBusy();
+        if (link.projectFile) offerProjectFile(link.name);
         return;
       }
       closeBusy();
       toast('Linked: ' + link.url + ' — still finishing setup in the background');
+      if (link.projectFile) offerProjectFile(link.name);
       followLinkJob(link.job, LINK_WATCH_MS).then(r => {
         if (r.done) toast(r.error ? 'Setting up ' + link.name + ' failed: ' + r.error : link.url + ' is ready' + linkNote(r.result));
         refresh();

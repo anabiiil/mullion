@@ -4781,6 +4781,11 @@
         <div class="card-head">${ICON.gear}<h2>Settings</h2></div>
         <div class="card-body"><div class="mp-kv">${rows.join('')}</div></div>
       </section>
+      <section class="card" data-id="mp-pf">
+        <div class="card-head">${ICON.file}<h2>Project file</h2><span class="mono muted" style="margin-left:6px">mullion.yml</span></div>
+        <div class="card-body"><div data-id="mp-pf-body"><div class="mp-sub">Reading mullion.yml…</div></div>
+          <div data-id="mp-pf-job">${pfJobShown() ? pfJobHTML() : ''}</div></div>
+      </section>
       <section class="card mp-danger">
         <div class="card-head">${ICON.alert}<h2>Danger zone</h2></div>
         <div class="card-body"><div class="row">
@@ -4831,6 +4836,8 @@
     p.querySelector('[data-id="mp-set-reveal"]').onclick = () => call('/api/open-path', { path: info.path }).catch(e => say('Error: ' + e.message));
     p.querySelector('[data-id="mp-set-rename"]').onclick = rename;
     p.querySelector('[data-id="mp-set-unlink"]').onclick = unlink;
+    if (pfJobShown()) paintPfJob();
+    loadProjectFile();
   }
 
   /* ── server: PHP-FPM or FrankenPHP ── */
@@ -5152,6 +5159,152 @@
     refreshPanel();
     if (!destroyed) await loadFranken();
     if (ids !== undefined) say(ids && ids.length ? 'FrankenPHP updated to ' + ids.map(frkUpdateLabel).join(', ') : 'FrankenPHP is up to date');
+  }
+
+  /* ── Project file (mullion.yml) ───────────────────────────────── */
+  // The card shows whether the project's mullion.yml matches this machine.
+  // Nothing in the file runs from here except through Apply, which shows
+  // every command in full and runs only the plan whose hash was shown.
+  let pfJob = null; // the running or finished Apply of this page load
+  const pfJobShown = () => !!pfJob && pfJob.site === cur && pfJob.gen === gen;
+  // pfCmd shows one command from the file in full: wrapped (a run of
+  // spaces can't push its end out of sight), never shortened, and with
+  // its direction isolated so right-to-left text can't reorder it.
+  const pfCmd = c => `<pre class="mono" dir="ltr" style="white-space:pre-wrap; overflow-wrap:anywhere; unicode-bidi:isolate; text-align:left; margin:4px 0 0; padding:6px 8px; background:var(--inset); border:1px solid var(--border); border-radius:8px; font-size:12px; color:var(--text)">${esc(c)}</pre>`;
+  const pfText = t => `<bdi>${esc(t)}</bdi>`;
+  function pfPlanHTML(p) {
+    const steps = p.steps.length ? `<ol style="margin:6px 0 0; padding-left:20px; line-height:1.6">${p.steps.map(s =>
+      `<li>${pfText(s.title)}${s.detail ? ` <span class="mp-sub">— ${pfText(s.detail)}</span>` : ''}</li>`).join('')}</ol>` : '';
+    let n = 0;
+    const cmds = p.commands.length ? `<div style="margin-top:12px"><b>Commands from the file</b> <span class="mp-sub">— they run in the project with your rights</span>${p.commands.map(c =>
+      `<div style="margin-top:8px"><span class="mp-sub">${c.kind === 'setup' ? 'Setup command ' + (++n) : 'Worker ' + pfText(c.name) + (c.autoStart ? ' (starts with the stack)' : '')}</span>${pfCmd(c.command)}</div>`).join('')}</div>` : '';
+    const notes = p.notes.length ? `<ul class="mp-sub" style="margin:12px 0 0; padding-left:18px; line-height:1.6">${p.notes.map(x => `<li>${pfText(x)}</li>`).join('')}</ul>` : '';
+    return steps + cmds + notes;
+  }
+  async function loadProjectFile() {
+    const g = gen, site = cur;
+    const box = () => (live(g) && site === cur && tab === 'settings' && els.panel) ? els.panel.querySelector('[data-id="mp-pf-body"]') : null;
+    let st;
+    try { st = await call('/api/project/file/status', { site }); } catch (e) {
+      const b = box();
+      if (b) b.innerHTML = `<div class="mp-warn">${esc(e.message)}</div>`;
+      return;
+    }
+    const b = box();
+    if (b) paintProjectFile(b, st);
+  }
+  function paintProjectFile(b, st) {
+    const running = pfJobShown() && pfJob.running;
+    const again = '<button class="sm" data-id="mp-pf-check">Check again</button>';
+    if (!st.exists) {
+      b.innerHTML = `<div class="mp-sub" style="line-height:1.6">No <span class="mono">mullion.yml</span> in this project. It records this site's setup — PHP, server, database, services, workers and setup commands — so a teammate who clones the project gets the same with <span class="mono">mullion up</span>.</div>
+        <div style="margin-top:10px"><button class="sm primary" data-id="mp-pf-create">Create mullion.yml…</button></div>`;
+    } else if (st.error) {
+      b.innerHTML = `<div class="mp-warn" style="white-space:pre-wrap; overflow-wrap:anywhere"><b>${esc(st.file || 'mullion.yml')} can't be used${st.line ? ' (line ' + esc(st.line) + ')' : ''}</b>
+${pfText(st.error)}</div>
+        <div style="display:flex; gap:10px; align-items:center; margin-top:10px">${again}<span class="mp-sub">Fix the file, then check again.</span></div>`;
+    } else if (st.inSync) {
+      b.innerHTML = `<div class="mp-status"><span class="mp-dot on"></span>In sync — ${esc(info.name)} matches <span class="mono">${esc(st.file)}</span>.</div>
+        ${pfPlanHTML(st.plan)}<div style="margin-top:10px">${again}</div>`;
+    } else {
+      b.innerHTML = `<div class="mp-status"><span class="mp-dot sleep"></span><span><span class="mono">${esc(st.file)}</span> asks for changes on this machine:</span></div>
+        ${pfPlanHTML(st.plan)}
+        <div style="display:flex; gap:10px; align-items:center; margin-top:12px">
+          <button class="sm primary" data-id="mp-pf-apply" ${running ? 'disabled' : ''}>Apply…</button>${again}</div>`;
+      b.querySelector('[data-id="mp-pf-apply"]').onclick = () => applyProjectFile(st.plan);
+    }
+    const c = b.querySelector('[data-id="mp-pf-create"]');
+    if (c) c.onclick = createProjectFile;
+    const k = b.querySelector('[data-id="mp-pf-check"]');
+    if (k) k.onclick = loadProjectFile;
+  }
+  async function createProjectFile() {
+    const site = cur;
+    let prev;
+    try { prev = await busy('Reading ' + site + '…', () => call('/api/project/file/preview', { site })); }
+    catch (e) { say('Error: ' + e.message); return; }
+    const notes = prev.notes.length ? `<ul class="mp-sub" style="margin:8px 0 0; padding-left:18px">${prev.notes.map(x => `<li>${pfText(x)}</li>`).join('')}</ul>` : '';
+    const res = await modalBox({
+      title: 'Create mullion.yml?',
+      message: `Writes <span class="mono">mullion.yml</span> into the project folder from <span class="mono">${esc(site)}</span>'s settings. Review it, then commit it.`,
+      detail: `<pre class="mono" dir="ltr" style="white-space:pre-wrap; overflow-wrap:anywhere; unicode-bidi:isolate; margin:0; font-size:12px; color:var(--text)">${esc(prev.text)}</pre>${notes}`,
+      checkboxes: prev.secrets.length ? [{ id: 'secrets', label: 'Also write the workers that look like they carry a secret',
+        hint: esc(prev.secrets.join(', ')) + ' — not shown above. The file is usually committed.' }] : [],
+      confirmText: 'Create mullion.yml',
+    });
+    if (!res) return;
+    try { await busy('Writing mullion.yml…', () => call('/api/project/file/create', { site, keepSecrets: !!(res.checks && res.checks.secrets) })); }
+    catch (e) { say('Error: ' + e.message); return; }
+    say('mullion.yml created — commit it so teammates get it');
+    if (!destroyed && site === cur) loadProjectFile();
+  }
+  // applyProjectFile shows the plan with every command and asks; the
+  // server makes the plan again and runs it only when it is the one shown.
+  async function applyProjectFile(plan) {
+    const site = cur;
+    let changed = false;
+    for (;;) {
+      const ok = await confirmBox({
+        title: changed ? 'The plan changed — apply this one?' : 'Apply ' + esc(plan.file) + '?',
+        message: (changed ? 'The file or this machine changed since the plan was shown. ' : '') +
+          `This is what Mullion will do for <span class="mono">${esc(plan.site)}</span>. Read every command: they come from the project's repository.`,
+        detail: pfPlanHTML(plan),
+        confirmText: 'Apply',
+      });
+      if (!ok || destroyed || site !== cur) return;
+      let r;
+      try { r = await call('/api/project/file/apply', { site, hash: plan.hash }); }
+      catch (e) { say('Error: ' + e.message); return; }
+      if (r.changed) {
+        plan = r.plan;
+        changed = true;
+        if (!plan.steps.length && !plan.commands.length) { say('Nothing to do any more — in sync'); loadProjectFile(); return; }
+        continue;
+      }
+      const g = gen;
+      const j = pfJob = { site, gen: g, id: r.job, running: true, st: { log: '' }, error: '' };
+      const btn = els.panel && els.panel.querySelector('[data-id="mp-pf-apply"]');
+      if (btn) btn.disabled = true;
+      paintPfJobBox();
+      const st = await follow(r.job, s => { j.st = s; if (!s.done) paintPfJob(); });
+      j.running = false;
+      j.st = st || j.st;
+      j.error = (st && st.error) || '';
+      if (!live(g)) return;
+      say(j.error ? 'Applying mullion.yml stopped: ' + j.error : 'mullion.yml applied');
+      refreshPanel();
+      paintPfJob();
+      if (!destroyed && site === cur) { reloadInfo(); loadProjectFile(); }
+      return;
+    }
+  }
+  function pfJobHTML() {
+    return `<div class="mp-octjob" style="margin-top:12px"><div class="mp-octjob-h"><b data-id="mp-pf-job-title"></b><span data-id="mp-pf-job-badge"></span>
+        <button class="sm danger" data-id="mp-pf-stop" hidden>Stop</button><button class="sm" data-id="mp-pf-dismiss" hidden>Dismiss</button></div>
+      <pre class="mp-term short" data-id="mp-pf-out"></pre></div>`;
+  }
+  function paintPfJobBox() {
+    const box = tab === 'settings' && els.panel && els.panel.querySelector('[data-id="mp-pf-job"]');
+    if (!box) return;
+    box.innerHTML = pfJobShown() ? pfJobHTML() : '';
+    paintPfJob();
+  }
+  function paintPfJob() {
+    const j = pfJob;
+    if (tab !== 'settings' || !els.panel || !j || j.site !== cur) return;
+    const q = k => els.panel.querySelector(`[data-id="${k}"]`);
+    const out = q('mp-pf-out');
+    if (!out) return;
+    q('mp-pf-job-title').textContent = j.running ? 'Applying mullion.yml…' : 'Applying mullion.yml';
+    q('mp-pf-job-badge').innerHTML = j.running ? '<span class="badge mp-exit run">running…</span>'
+      : j.error ? `<span class="badge mp-exit bad" title="${esc(j.error)}">stopped</span>` : '<span class="badge mp-exit ok">done</span>';
+    q('mp-pf-stop').hidden = !j.running;
+    q('mp-pf-stop').onclick = () => call('/api/project/cancel', { id: j.id }).catch(e => say('Error: ' + e.message));
+    q('mp-pf-dismiss').hidden = j.running;
+    q('mp-pf-dismiss').onclick = () => { pfJob = null; paintPfJobBox(); };
+    const st = Object.assign({}, j.st);
+    if (!j.running && j.error && !(st.log || '').includes(j.error)) st.log = (st.log || '') + '\n\x1b[31m' + j.error + '\x1b[0m\n';
+    paintTerm(out, st, j.running ? 'Starting…' : '(no output)');
   }
 
   async function rename() {
