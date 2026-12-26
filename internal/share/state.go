@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -168,6 +170,24 @@ var stopWait = 5 * time.Second
 // file that outlived a reboot can name an unrelated program.
 func gateAlive(pid int) bool { return pid > 0 && aliveFn(pid) && isGateName(nameFn(pid)) }
 
+// shareAlive is gateAlive plus, once the state names the gate's port,
+// a listener on it: a stale file whose pid now belongs to another
+// Mullion process (the tray, the panel) doesn't count as a live share.
+func shareAlive(st State) bool {
+	if !gateAlive(st.PID) {
+		return false
+	}
+	if st.GatePort <= 0 {
+		return true
+	}
+	c, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(st.GatePort), time.Second)
+	if err != nil {
+		return false
+	}
+	c.Close()
+	return true
+}
+
 // tunnelAlive is gateAlive for cloudflared.
 func tunnelAlive(pid int) bool { return pid > 0 && aliveFn(pid) && isTunnelName(nameFn(pid)) }
 
@@ -259,7 +279,7 @@ func Extend(paths pmdir.Paths, site string, until time.Time) error {
 		}
 		return err
 	}
-	if !gateAlive(st.PID) {
+	if !shareAlive(st) {
 		return fmt.Errorf("the share of %s is no longer running", site)
 	}
 	st.Expires = until
@@ -274,7 +294,7 @@ func Sweep(paths pmdir.Paths) []string {
 	now := time.Now()
 	for _, st := range List(paths) {
 		switch {
-		case !gateAlive(st.PID):
+		case !shareAlive(st):
 			if tunnelAlive(st.TunnelPID) {
 				killTunnelFn(st.TunnelPID)
 			}

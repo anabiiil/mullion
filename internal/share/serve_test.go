@@ -208,8 +208,12 @@ func TestServeWholeLife(t *testing.T) {
 	u := newUpstream(t, nil)
 
 	done := make(chan error, 1)
-	go func() { done <- Serve(context.Background(), paths, serveOpts(u, 2*time.Second)) }()
+	go func() { done <- Serve(context.Background(), paths, serveOpts(u, time.Hour)) }()
 	st := waitState(t, paths, "shop", func(s State) bool { return s.Status == StatusReady })
+	// Shorten the share now that it is up (startup time doesn't count).
+	if err := Extend(paths, "shop", time.Now().Add(3*time.Second)); err != nil {
+		t.Fatal(err)
+	}
 	if st.URL != "https://fake-tunnel.trycloudflare.com" || st.PID != os.Getpid() || st.TunnelPID == 0 || st.Password != testPW {
 		t.Fatalf("state %+v", st)
 	}
@@ -259,11 +263,11 @@ func TestServeWholeLife(t *testing.T) {
 		t.Fatalf("page %q", body)
 	}
 
-	// Extend past the original 2 s end: still serving after it.
+	// Extend past the shortened end: still serving after it.
 	if err := Extend(paths, "shop", time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(2500 * time.Millisecond)
+	time.Sleep(3500 * time.Millisecond)
 	resp = gateGet(t, st, "/", c)
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -297,8 +301,11 @@ func TestServeEndsOnExpiry(t *testing.T) {
 	installFake(t, paths)
 	u := newUpstream(t, nil)
 	done := make(chan error, 1)
-	go func() { done <- Serve(context.Background(), paths, serveOpts(u, 1500*time.Millisecond)) }()
+	go func() { done <- Serve(context.Background(), paths, serveOpts(u, time.Hour)) }()
 	st := waitState(t, paths, "shop", func(s State) bool { return s.Status == StatusReady })
+	if err := Extend(paths, "shop", time.Now().Add(300*time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
 	select {
 	case err := <-done:
 		if err != nil {

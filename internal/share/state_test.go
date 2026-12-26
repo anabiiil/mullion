@@ -1,6 +1,7 @@
 package share
 
 import (
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -145,6 +146,7 @@ func TestSweepAndStopCheckNamesBeforeKilling(t *testing.T) {
 		200: "/usr/bin/vim", 201: "/usr/bin/ssh", // pids recycled by other programs
 		301: "/x/.mullion/cloudflared/cloudflared",              // orphan tunnel, gate 300 gone
 		400: "/opt/homebrew/bin/mullion", 401: "/x/cloudflared", // overdue share
+		500: "/opt/homebrew/bin/mullion", // the tray, on a pid a dead gate once had
 	}
 	defer fakeProcs(t, procs)()
 	future, past := time.Now().Add(time.Hour), time.Now().Add(-10*time.Minute)
@@ -152,9 +154,16 @@ func TestSweepAndStopCheckNamesBeforeKilling(t *testing.T) {
 	save(paths, State{Site: "recycled", PID: 200, TunnelPID: 201, Expires: future})
 	save(paths, State{Site: "orphan", PID: 300, TunnelPID: 301, Expires: future})
 	save(paths, State{Site: "overdue", PID: 400, TunnelPID: 401, Expires: past})
+	l, _ := net.Listen("tcp", "127.0.0.1:0")
+	closed := l.Addr().(*net.TCPAddr).Port
+	l.Close()
+	save(paths, State{Site: "stale", PID: 500, GatePort: closed, Expires: future})
 
 	swept := Sweep(paths)
-	if len(swept) != 3 {
+	if _, ok := procs[500]; !ok {
+		t.Fatal("killed the Mullion process that reused a dead gate's pid")
+	}
+	if len(swept) != 4 {
 		t.Fatalf("swept %v", swept)
 	}
 	if _, ok := procs[200]; !ok {

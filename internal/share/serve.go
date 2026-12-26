@@ -64,7 +64,7 @@ func Serve(ctx context.Context, paths pmdir.Paths, o Options) (err error) {
 	defer cancel()
 
 	if st, err := Load(paths, o.Site); err == nil {
-		if st.PID != os.Getpid() && gateAlive(st.PID) || st.PID == os.Getpid() && st.Status != StatusFailed {
+		if st.PID != os.Getpid() && shareAlive(st) || st.PID == os.Getpid() && st.Status != StatusFailed {
 			return fmt.Errorf("%s is already shared", o.Site)
 		}
 		if tunnelAlive(st.TunnelPID) {
@@ -173,9 +173,14 @@ func Serve(ctx context.Context, paths pmdir.Paths, o Options) (err error) {
 			return errors.New("cloudflared exited; the share is closed")
 		case <-t.C:
 			cur, err := Load(paths, o.Site)
-			if err != nil || cur.PID != pid {
+			if errors.Is(err, os.ErrNotExist) || err == nil && cur.PID != pid {
 				logger.Print("stopping: the share was stopped")
 				return nil
+			}
+			if err != nil {
+				// A read that collided with a rewrite: try next tick.
+				g.checkExpiry()
+				continue
 			}
 			if !cur.Expires.Equal(g.expiresAt()) {
 				g.SetExpires(cur.Expires)
