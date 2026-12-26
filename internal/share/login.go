@@ -82,10 +82,9 @@ func (g *Gate) clientIP(r *http.Request) string {
 				return ip.String()
 			}
 		}
-		return "unknown"
 	}
 	if peer == nil {
-		return "unknown"
+		return "127.0.0.1"
 	}
 	return peer.String()
 }

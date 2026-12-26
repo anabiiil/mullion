@@ -395,6 +395,13 @@ func TestProxySetsUpstreamItselfAndCleansHeaders(t *testing.T) {
 			t.Errorf("upstream %s = %q, want %q", k, got.Header.Get(k), v)
 		}
 	}
+	r = httptest.NewRequest("GET", "/", nil)
+	r.Header.Set("Cookie", c)
+	r.Header.Set("Cf-Connecting-Ip", "junk")
+	serve(g, r)
+	if xff := u.last(t).Header.Get("X-Forwarded-For"); xff != "127.0.0.1" {
+		t.Errorf("X-Forwarded-For without a usable Cf-Connecting-Ip: %q", xff)
+	}
 	if vals := got.Header.Values("X-Forwarded-For"); len(vals) != 1 {
 		t.Errorf("X-Forwarded-For values %q", vals)
 	}
