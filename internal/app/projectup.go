@@ -96,6 +96,28 @@ type UpPlan struct {
 
 	f    *projectfile.File
 	work upWork
+	opt  UpOptions
+}
+
+// PlanChangedError is RunUp's refusal when the plan made again under the
+// "up running" record differs from the one shown: Plan is the new one, to
+// show and approve.
+type PlanChangedError struct{ Plan *UpPlan }
+
+func (e *PlanChangedError) Error() string {
+	return "the plan changed since it was shown (the file or this machine changed) — review the new plan"
+}
+
+// PrepareLinkedSite makes a Node site linked from a folder with a
+// mullion.yml wait for `mullion up`: its dev server stays paused (no
+// dependency install starts under up's setup commands), and the mark
+// says Mullion paused it, so up starts it after setup; a visit wakes it
+// like any sleeping site.
+func PrepareLinkedSite(s *config.Site) {
+	if s.Kind == "node" && HasProjectFile(s.Path) {
+		s.DevPaused = true
+		s.UpMark = &config.UpMark{PausedDev: true}
+	}
 }
 
 // Empty reports whether there is nothing to do.
@@ -672,7 +694,7 @@ func (a *App) PlanUp(dir string, opt UpOptions) (*UpPlan, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &UpPlan{Dir: dir, File: filepath.Base(path), f: f, Steps: []UpStep{}, Commands: []UpCommand{}, Notes: []string{}}
+	p := &UpPlan{Dir: dir, File: filepath.Base(path), f: f, opt: opt, Steps: []UpStep{}, Commands: []UpCommand{}, Notes: []string{}}
 	w := &p.work
 	step := func(id, title, detail string) {
 		p.Steps = append(p.Steps, UpStep{ID: id, Title: title, Detail: detail})
@@ -886,7 +908,7 @@ func (a *App) PlanUp(dir string, opt UpOptions) (*UpPlan, error) {
 	}
 	if mark != nil && !w.newSite {
 		w.finish = true
-		step("finish", "Finish setting up "+p.Site, "the last mullion up stopped before the end")
+		step("finish", "Finish setting up "+p.Site, "Mullion left it unfinished: the last mullion up stopped before the end, or the site waits for this file")
 	}
 
 	// ── database ───────────────────────────────────────────────
@@ -918,7 +940,11 @@ func (a *App) PlanUp(dir string, opt UpOptions) (*UpPlan, error) {
 		}
 		if e.foreign != nil && e.running() {
 			if other := e.foreign(a); other != "" {
-				return nil, fmt.Errorf("another %s server (%s) is holding its port — Mullion won't use it: run `mullion mysql start` in a terminal, which offers to back it up before taking over", e.label, other)
+				how := "run `mullion mysql start` in a terminal, which offers to back it up before taking over"
+				if installed == "" {
+					how = "run `mullion mysql install`, then `mullion mysql start` in a terminal, which offers to back it up before taking over"
+				}
+				return nil, fmt.Errorf("another %s server (%s) is holding its port — Mullion won't use it: %s", e.label, other, how)
 			}
 		}
 		exists := false
@@ -1240,8 +1266,20 @@ func (a *App) RunUp(ctx context.Context, p *UpPlan, out io.Writer, progress func
 		return err
 	}
 	defer a.endUp(p.Site)
+	// Planned again under the record: what runs is what was shown, or
+	// nothing (another up or the panel may have changed the machine).
+	if err := a.reloadState(); err != nil {
+		return err
+	}
+	again, err := a.PlanUp(p.Dir, p.opt)
+	if err != nil {
+		return err
+	}
+	if again.Hash != p.Hash {
+		return &PlanChangedError{Plan: again}
+	}
 	stopped := false // the dev server was stopped: re-point the domain on failure
-	err := a.runUp(ctx, p, out, progress, &stopped)
+	err = a.runUp(ctx, p, out, progress, &stopped)
 	if err != nil && stopped && a.reloadState() == nil {
 		a.Progress = progress
 		_ = upApply(a)

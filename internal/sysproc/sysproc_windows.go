@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"pm/internal/proc"
@@ -234,4 +235,23 @@ func ProcessName(pid int) string {
 		return ""
 	}
 	return processName(uint32(pid))
+}
+
+// ProcessStart is when a running process started, so a recorded pid can
+// be told from a later process that reuses it.
+func ProcessStart(pid int) (time.Time, bool) {
+	if pid <= 0 {
+		return time.Time{}, false
+	}
+	const queryLimited = 0x1000 // PROCESS_QUERY_LIMITED_INFORMATION
+	h, err := syscall.OpenProcess(queryLimited, false, uint32(pid))
+	if err != nil {
+		return time.Time{}, false
+	}
+	defer syscall.CloseHandle(h)
+	var created, exited, kernel, user syscall.Filetime
+	if err := syscall.GetProcessTimes(h, &created, &exited, &kernel, &user); err != nil {
+		return time.Time{}, false
+	}
+	return time.Unix(0, created.Nanoseconds()), true
 }

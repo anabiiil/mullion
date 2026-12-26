@@ -296,6 +296,12 @@ func (a *App) ActivateNode(fullVersion string) error {
 	return EnsureUserPath(a.Paths.BinDir(), a.Paths.CurrentPhp())
 }
 
+// ApplyDisabledForTests makes Apply only save the state. The test
+// packages that reach Apply through the panel or the CLI set it in their
+// TestMain: Apply edits the real hosts file (an administrator prompt) and
+// the global Caddy whatever HOME says.
+var ApplyDisabledForTests bool
+
 // applyIfEnabled is Apply(), skipped in favor of a plain state save when
 // skipApply is set (this package's own tests over a sandbox Paths.Home —
 // see the field's doc comment). Every call site that reconciles the
@@ -315,6 +321,9 @@ func (a *App) applyIfEnabled() error {
 func (a *App) Apply() error {
 	if err := a.State.Save(); err != nil {
 		return err
+	}
+	if ApplyDisabledForTests {
+		return nil // a test: never the real hosts file, Caddy or servers
 	}
 	devPorts := a.EnsureDevServers()
 	frankenPorts := a.EnsureFrankenServers()

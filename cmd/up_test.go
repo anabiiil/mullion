@@ -133,3 +133,36 @@ func TestUpCommandShape(t *testing.T) {
 		t.Error("init lacks --force")
 	}
 }
+
+// R3: a plan that changed under the record is shown again and asked for
+// again; with --yes (no question possible) the run stops.
+func TestUpShowsAChangedPlanAgain(t *testing.T) {
+	first := samplePlan()
+	second := samplePlan()
+	second.Commands = append(second.Commands, app.UpCommand{Kind: "setup", Command: "echo added-meanwhile"})
+	runs, asked := upSeams(t, first, true, true)
+	n := 0
+	upRun = func(ctx context.Context, a *app.App, p *app.UpPlan, out io.Writer) error {
+		*runs = append(*runs, p)
+		n++
+		if n == 1 {
+			return &app.PlanChangedError{Plan: second}
+		}
+		return nil
+	}
+	var out bytes.Buffer
+	if err := runUp(context.Background(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(*runs) != 2 || (*runs)[1] != second || *asked != 2 || !strings.Contains(out.String(), "echo added-meanwhile") {
+		t.Errorf("runs %d asked %d\n%s", len(*runs), *asked, out.String())
+	}
+	// --yes: shown, not run.
+	n = 0
+	*runs = nil
+	upYes = true
+	out.Reset()
+	if err := runUp(context.Background(), &out); err == nil || !strings.Contains(out.String(), "echo added-meanwhile") || len(*runs) != 1 {
+		t.Errorf("--yes: %v runs %d\n%s", err, len(*runs), out.String())
+	}
+}

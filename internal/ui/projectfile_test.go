@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"os/exec"
 	"errors"
 	"fmt"
 	"io"
@@ -345,7 +346,16 @@ func TestPanelRefusesWhileUpRuns(t *testing.T) {
 		return selfupdate.Result{}, errors.New("no")
 	}
 	defer func() { upgradeRun = old }()
-	rec := fmt.Sprintf(`{"pid":%d,"exe":%q}`, os.Getpid(), sysproc.ProcessName(os.Getpid()))
+	// Another process holds the record (one of this process that no App
+	// owns would be void).
+	holder := exec.Command("sleep", "30")
+	if err := holder.Start(); err != nil {
+		t.Skip(err)
+	}
+	defer holder.Process.Kill()
+	time.Sleep(100 * time.Millisecond)
+	started, _ := sysproc.ProcessStart(holder.Process.Pid)
+	rec := fmt.Sprintf(`{"pid":%d,"exe":%q,"started":%d}`, holder.Process.Pid, sysproc.ProcessName(holder.Process.Pid), started.Unix())
 	if err := os.WriteFile(filepath.Join(a.Paths.PidsDir(), "up-shop.json"), []byte(rec), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -388,5 +398,50 @@ func TestProjectFileCardOfABuildTwin(t *testing.T) {
 	}
 	if len(*runs) != 0 {
 		t.Error("ran")
+	}
+}
+
+// R1: linking a Node folder that has a mullion.yml leaves its dev server
+// waiting for up (no install starts).
+func TestLinkPausesANodeSiteWithAProjectFile(t *testing.T) {
+	_, srv := frankenSandbox(t)
+	old := applySite
+	applySite = func(a *app.App) error { return nil }
+	t.Cleanup(func() { applySite = old })
+	a, err := app.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(a.Paths.NodeVersionDir("22.1.0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "front")
+	os.MkdirAll(dir, 0o755)
+	os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"scripts":{"dev":"vite"}}`), 0o644)
+	os.WriteFile(filepath.Join(dir, "mullion.yml"), []byte("version: 1\n"), 0o644)
+	var res struct{ Job string }
+	if ok, msg := postJSON(t, srv, "/api/sites/link", map[string]string{"path": dir}, &res); !ok {
+		t.Fatal(msg)
+	}
+	st, _ := app.New()
+	if s := st.State.FindSite("front"); s == nil || !s.DevPaused {
+		t.Errorf("linked = %+v", s)
+	}
+}
+
+// R8: shutting the panel down cancels running jobs and waits for them.
+func TestPanelShutdownCancelsJobs(t *testing.T) {
+	ended := make(chan struct{})
+	startCancellable(func(ctx context.Context, setStatus func(string), appendLog func([]byte)) (any, error) {
+		<-ctx.Done()
+		time.Sleep(50 * time.Millisecond) // ending takes a moment
+		close(ended)
+		return nil, ctx.Err()
+	})
+	cancelProjectRuns(5 * time.Second)
+	select {
+	case <-ended:
+	default:
+		t.Error("returned before the job ended")
 	}
 }

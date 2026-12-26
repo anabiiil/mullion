@@ -121,7 +121,7 @@ type PHPUpdateResult struct {
 func (a *App) UpdatePHP(ctx context.Context, version string, opts PHPUpdateOptions) (PHPUpdateResult, error) {
 	var res PHPUpdateResult
 	if site := UpBusy(a.Paths); site != "" {
-		return res, errUpBusy(site, "update PHP")
+		return res, errUpBusy(a.Paths, site, "update PHP")
 	}
 	sel, err := phpver.ParseSelector(version)
 	if err != nil {

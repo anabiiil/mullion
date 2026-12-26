@@ -224,6 +224,7 @@ func Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	defer cancelProjectRuns(10 * time.Second) // after the server: no new jobs
 	defer srv.Shutdown(context.Background())
 
 	done, err := openAppWindow(url)
@@ -265,6 +266,7 @@ func RunHost(ctx context.Context, stdin io.Reader, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	defer cancelProjectRuns(10 * time.Second) // after the server: no new jobs
 	defer srv.Shutdown(context.Background())
 
 	fmt.Fprintf(out, "MULLION_UI_URL=%s\n", url)
@@ -659,6 +661,7 @@ func newMux(token string) *http.ServeMux {
 			return res, nil
 		}
 		site := config.Site{Name: name, Path: path, Kind: app.DetectProjectKind(path)}
+		app.PrepareLinkedSite(&site) // a Node site with mullion.yml waits for `mullion up`
 		if site.Kind == "node" {
 			site.DevPort = devserver.AssignPort(a.State.Sites)
 			if _, err := nodever.Installed(a.Paths); err != nil {
