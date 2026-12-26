@@ -209,6 +209,19 @@ type Site struct {
 	// user approved and `mullion up` ran to the end
 	// (projectfile.File.CommandsHash); the same list is not run again.
 	SetupHash string `json:"setupHash,omitempty"`
+	// UpMark is set while `mullion up` changes the site and kept when it
+	// stops before the end, so the next up finishes it. It records what
+	// up itself did, so the next run acts on that only.
+	UpMark *UpMark `json:"upMark,omitempty"`
+}
+
+// UpMark is what an unfinished `mullion up` did to a site.
+type UpMark struct {
+	// Created: up linked the site (so it may put it on the default
+	// server and start its dev server).
+	Created bool `json:"created,omitempty"`
+	// PausedDev: up paused a dev server that was running.
+	PausedDev bool `json:"pausedDev,omitempty"`
 }
 
 // Franken configures a site's own FrankenPHP server.

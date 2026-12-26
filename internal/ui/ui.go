@@ -40,9 +40,7 @@ import (
 	"pm/internal/pgadmin"
 	"pm/internal/phpmyadmin"
 	"pm/internal/phpver"
-	"pm/internal/pmdir"
 	"pm/internal/postgres"
-	"pm/internal/sysproc"
 	"pm/internal/version"
 )
 
@@ -525,8 +523,7 @@ func newMux(token string) *http.ServeMux {
 		// port means every connection hits the WRONG server. Its data
 		// deserves the backup flow, which needs a terminal — never
 		// replace it silently from a button.
-		if mysql.Running() && len(sysproc.ProcessesUnder(a.Paths.Home, pmdir.ExeName("mysqld"))) == 0 {
-			_, name := sysproc.PortOwner(mysql.Port)
+		if name := app.ForeignMySQL(a); name != "" {
 			return nil, fmt.Errorf("another MySQL server (%s) is holding port %d — run `mullion mysql start` in a terminal: it offers to back up that server's databases before taking over", name, mysql.Port)
 		}
 		if err := mysql.EnsureInitialized(a.Paths, v); err != nil {
@@ -721,6 +718,9 @@ func newMux(token string) *http.ServeMux {
 			return nil, fmt.Errorf("no site named %q", in.Name)
 		}
 		name := site.Name
+		if err := a.CheckNotSettingUp(name, "unlink it"); err != nil {
+			return nil, err
+		}
 		if !a.State.RemoveSite(name) {
 			return nil, fmt.Errorf("no site named %q", in.Name)
 		}
@@ -766,6 +766,9 @@ func newMux(token string) *http.ServeMux {
 		site := a.State.FindSite(in.Name)
 		if site == nil {
 			return nil, fmt.Errorf("no site named %q", in.Name)
+		}
+		if err := a.CheckNotSettingUp(site.Name, "rename it"); err != nil {
+			return nil, err
 		}
 		// The dev server's pid/log files are keyed by name — stop it
 		// under the old name; Apply restarts it under the new one.

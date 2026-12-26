@@ -5186,7 +5186,7 @@
       `<li>${pfText(s.title)}${s.detail ? ` <span class="mp-sub">— ${pfText(s.detail)}</span>` : ''}</li>`).join('')}</ol>` : '';
     let n = 0;
     const cmds = p.commands.length ? `<div style="margin-top:12px"><b>Commands from the file</b> <span class="mp-sub">— they run in the project with your rights</span>${p.commands.map(c =>
-      `<div style="margin-top:8px"><span class="mp-sub">${c.kind === 'setup' ? 'Setup command ' + (++n) : 'Worker ' + pfText(c.name) + (c.autoStart ? ' (starts with the stack)' : '')}</span>${pfCmd(c.command)}</div>`).join('')}</div>` : '';
+      `<div style="margin-top:8px"><span class="mp-sub">${c.kind === 'setup' ? 'Setup command ' + (++n) : c.kind === 'dev' ? 'Dev server (' + pfText(c.name) + ')' : 'Worker ' + pfText(c.name) + (c.autoStart ? ' (starts with the stack)' : '')}</span>${pfCmd(c.command)}</div>`).join('')}</div>` : '';
     const notes = p.notes.length ? `<ul class="mp-sub" style="margin:12px 0 0; padding-left:18px; line-height:1.6">${p.notes.map(x => `<li>${pfText(x)}</li>`).join('')}</ul>` : '';
     return steps + cmds + notes;
   }
@@ -5208,6 +5208,8 @@
     if (!st.exists) {
       b.innerHTML = `<div class="mp-sub" style="line-height:1.6">No <span class="mono">mullion.yml</span> in this project. It records this site's setup — PHP, server, database, services, workers and setup commands — so a teammate who clones the project gets the same with <span class="mono">mullion up</span>.</div>
         <div style="margin-top:10px"><button class="sm primary" data-id="mp-pf-create">Create mullion.yml…</button></div>`;
+    } else if (st.describes) {
+      b.innerHTML = `<div class="mp-sub" style="line-height:1.6">This folder's <span class="mono">${esc(st.file)}</span> describes <span class="mono">${esc(st.describes)}</span>; review and apply it from that site's Settings.</div>`;
     } else if (st.error) {
       b.innerHTML = `<div class="mp-warn" style="white-space:pre-wrap; overflow-wrap:anywhere"><b>${esc(st.file || 'mullion.yml')} can't be used${st.line ? ' (line ' + esc(st.line) + ')' : ''}</b>
 ${pfText(st.error)}</div>

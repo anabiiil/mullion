@@ -38,6 +38,9 @@ const upgradedPref = "update.justUpgraded"
 // macOS by quitting and reopening Mullion.app (whose window-host child
 // is this process), on Windows by starting `mullion ui`, which replaces
 // the old app-mode browser window.
+// upgradeRun installs the new release; a variable so tests never upgrade.
+var upgradeRun = selfupdate.Upgrade
+
 func registerUpgrade(api apiRegistrar) {
 	api("/api/upgrade/status", func(a *app.App, r *http.Request) (any, error) {
 		var in struct{ Force bool }
@@ -53,12 +56,16 @@ func registerUpgrade(api apiRegistrar) {
 		}{info, relaunchMode()}, nil
 	})
 	api("/api/upgrade/start", func(a *app.App, r *http.Request) (any, error) {
+		// An upgrade restarts the panel: never under a running `mullion up`.
+		if site := app.UpBusy(a.Paths); site != "" {
+			return nil, fmt.Errorf("mullion up is setting up %s right now — upgrade after it has finished", site)
+		}
 		if !jobs.installMu.TryLock() {
 			return nil, errors.New("another install is already in progress — wait for it to finish and try again")
 		}
 		id := jobs.startStream(func(setStatus func(string), appendLog func([]byte)) (any, error) {
 			defer jobs.installMu.Unlock()
-			res, err := selfupdate.Upgrade(context.Background(), selfupdate.Reporter{
+			res, err := upgradeRun(context.Background(), selfupdate.Reporter{
 				Line:   func(s string) { appendLog([]byte(s + "\n")) },
 				Status: setStatus,
 			})

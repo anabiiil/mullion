@@ -121,7 +121,7 @@ func (a *App) ExportProjectFileWith(name string, opt ExportOptions) (f *projectf
 
 	// The database and services, from what the project's .env points at.
 	env := map[string]string{}
-	if data, err := readProjectText(dir, ".env"); err == nil {
+	if data, err := readProjectText(dir, ".env", maxProjectText); err == nil {
 		env = redis.ParseEnv(string(data))
 	}
 	if db := a.exportDatabase(env); db != nil {
@@ -160,6 +160,9 @@ func (a *App) ExportProjectFileWith(name string, opt ExportOptions) (f *projectf
 				note("Worker %q is left out: its command looks like it carries a secret.", shown)
 				continue
 			}
+		}
+		if wname != label {
+			note("Worker %q is written as %q (names in the file are unique and plain text); it is renamed on this machine too.", shown, wname)
 		}
 		taken = append(taken, wname)
 		f.Workers = append(f.Workers, projectfile.Worker{Name: wname, Command: w.Command, AutoStart: w.AutoStart})

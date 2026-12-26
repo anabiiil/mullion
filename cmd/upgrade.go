@@ -67,6 +67,11 @@ on the new version (services blip for a moment).
 			return nil
 		}
 
+		if a, err := app.New(); err == nil {
+			if site := app.UpBusy(a.Paths); site != "" {
+				return fmt.Errorf("mullion up is setting up %s right now — upgrade after it has finished", site)
+			}
+		}
 		res, err := selfupdate.Upgrade(cmd.Context(), selfupdate.Reporter{
 			Line: func(s string) { fmt.Println(s) },
 		})

@@ -226,3 +226,12 @@ func PortActive(port int) bool {
 	}
 	return false
 }
+
+// ProcessName is the image name of a running process ("" when no process
+// has that pid).
+func ProcessName(pid int) string {
+	if pid <= 0 {
+		return ""
+	}
+	return processName(uint32(pid))
+}

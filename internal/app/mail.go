@@ -58,6 +58,11 @@ func (a *App) InstallMail(ctx context.Context, progress mailpit.Progress) (strin
 	if err != nil {
 		return "", err
 	}
+	// The download took a while: read what others saved meanwhile before
+	// saving (the caller's state must be saved already).
+	if err := a.reloadState(); err != nil {
+		return "", err
+	}
 	return v, a.activateMail(v)
 }
 
@@ -78,6 +83,9 @@ func (a *App) activateMail(v string) error {
 	}
 	if !a.skipApply {
 		if err := mailpit.Start(a.Paths, v); err != nil {
+			return err
+		}
+		if err := a.reloadState(); err != nil {
 			return err
 		}
 	}
@@ -111,6 +119,11 @@ func (a *App) StartMail() error {
 		return errMailNotInstalled
 	}
 	if err := mailpit.Start(a.Paths, v); err != nil {
+		return err
+	}
+	// The start can take a while: what others saved meanwhile is read
+	// again before this change is saved.
+	if err := a.reloadState(); err != nil {
 		return err
 	}
 	a.State.Config.MailStopped = false

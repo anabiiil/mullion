@@ -159,6 +159,9 @@ var unlinkCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		if err := a.CheckNotSettingUp(name, "unlink it"); err != nil {
+			return err
+		}
 		if !a.State.RemoveSite(name) {
 			return fmt.Errorf("no site named %q", name)
 		}

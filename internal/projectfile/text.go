@@ -218,3 +218,26 @@ func cut(s string, n int) string {
 	}
 	return strings.TrimRight(s, " ")
 }
+
+// Escape writes every character a project file may not contain (controls,
+// bidi and other invisible characters, look-alike spaces) as \uXXXX, and
+// leaves the rest as it is, uncut: for showing text from other project
+// files (package.json scripts) next to the file's own commands.
+func Escape(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		switch {
+		case r == utf8.RuneError && size == 1:
+			fmt.Fprintf(&b, `\x%02X`, s[i])
+		case classify(r) == allowed:
+			b.WriteRune(r)
+		case r < 0x10000:
+			fmt.Fprintf(&b, `\u%04X`, r)
+		default:
+			fmt.Fprintf(&b, `\U%08X`, r)
+		}
+		i += size
+	}
+	return b.String()
+}

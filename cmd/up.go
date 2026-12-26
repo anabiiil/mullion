@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"syscall"
 	"unicode"
 
 	"github.com/spf13/cobra"
@@ -99,9 +100,10 @@ func runUp(ctx context.Context, out io.Writer) error {
 			return nil
 		}
 	}
-	// Ctrl+C stops the run and the setup command it is in (which runs in
-	// its own process group, so the terminal's signal doesn't reach it).
-	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
+	// Ctrl+C, a closed terminal window (SIGHUP) or a SIGTERM stops the run
+	// and the setup command it is in (which runs in its own process group,
+	// so the terminal's signal doesn't reach it), and waits for it to end.
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	if err := upRun(ctx, a, plan, out); err != nil {
 		return err
@@ -130,6 +132,8 @@ func printUpPlan(out io.Writer, p *app.UpPlan) {
 			case "setup":
 				n++
 				fmt.Fprintf(out, "  setup %d: %s\n", n, safeText(c.Command))
+			case "dev":
+				fmt.Fprintf(out, "  dev server (%s): %s\n", safeText(c.Name), safeText(c.Command))
 			default:
 				auto := ""
 				if c.AutoStart {

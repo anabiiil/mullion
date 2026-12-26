@@ -255,7 +255,7 @@ func (a *App) ShareWarnings(name string) []string {
 // envDebugOn reports whether the project's .env turns APP_DEBUG on (its
 // last assignment wins, as in phpdotenv).
 func envDebugOn(dir string) bool {
-	data, err := readProjectText(dir, ".env")
+	data, err := readProjectText(dir, ".env", maxProjectText)
 	if err != nil {
 		return false
 	}

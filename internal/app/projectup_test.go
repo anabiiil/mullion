@@ -85,12 +85,20 @@ func newUpBox(t *testing.T) *upBox {
 		composer  func(context.Context, *App) error
 		startWork func(pmdir.Paths, config.Site, config.Worker, []string) error
 		actNode   func(*App, string) error
-	}{upEngines, upServices, upRunCommand, upServer, upApply, upTrustCA, phpResolve, phpInstall, nodeResolve, nodeInstall, composerInstall, upStartWorker, upActivateNode}
+		serverUp  func(*App, config.Site, bool) error
+		stopDev   func(pmdir.Paths, string)
+		workerUp  func(*App, config.Site, config.Worker) bool
+	}{upEngines, upServices, upRunCommand, upServer, upApply, upTrustCA, phpResolve, phpInstall, nodeResolve, nodeInstall, composerInstall, upStartWorker, upActivateNode, upServerUp, upStopDev, upWorkerUp}
 	t.Cleanup(func() {
 		upEngines, upServices, upRunCommand, upServer, upApply, upTrustCA = saved.engines, saved.services, saved.run, saved.server, saved.apply, saved.trust
 		phpResolve, phpInstall, nodeResolve, nodeInstall, composerInstall, upStartWorker = saved.phpRes, saved.phpInst, saved.nodeRes, saved.nodeInst, saved.composer, saved.startWork
 		upActivateNode = saved.actNode
+		upServerUp, upStopDev = saved.serverUp, saved.stopDev
+		upWorkerUp = saved.workerUp
 	})
+	upServerUp = func(a *App, s config.Site, dev bool) error { return nil }
+	upWorkerUp = func(a *App, s config.Site, w config.Worker) bool { return true }
+	upStopDev = func(paths pmdir.Paths, name string) { b.log("dev-stop %s", name) }
 	upActivateNode = func(a *App, v string) error {
 		b.log("node-activate %s", v)
 		a.State.Config.GlobalNode = v
@@ -560,7 +568,7 @@ func TestUpFailedSetupStopsAndContinuesLater(t *testing.T) {
 	for _, st := range p.Steps {
 		ids = append(ids, st.ID)
 	}
-	if got := strings.Join(ids, ","); got != "setup,server,worker" {
+	if got := strings.Join(ids, ","); got != "finish,setup,server,worker" {
 		t.Errorf("second plan steps = %s", got)
 	}
 	if _, err := b.run(p); err != nil {
@@ -694,14 +702,14 @@ workers:
     command: php artisan queue:work --tries=3
   - name: Scheduler
     command: php artisan schedule:work
-  - name: Mine
+  - name: Q
     command: php artisan horizon
 `})
 	b.a.State.AddSite(config.Site{Name: "app", Path: dir, Workers: []config.Worker{
 		{ID: "q", Name: "Queue", Kind: "queue", Command: "php artisan queue:work", FromFile: true},
 		{ID: "old", Name: "Old", Kind: "custom", Command: "node old.js", FromFile: true},
 		{ID: "hand", Name: "Hand", Kind: "custom", Command: "node hand.js"},
-		{ID: "mine", Name: "Mine", Kind: "queue", Command: "php artisan horizon"},
+		{ID: "mine", Name: "Mine", Kind: "queue", Command: "php artisan horizon", AutoStart: true},
 	}})
 	if err := b.a.State.Save(); err != nil {
 		t.Fatal(err)
@@ -733,8 +741,16 @@ workers:
 	if w := got["Hand"]; w.ID != "hand" || w.FromFile || w.Command != "node hand.js" {
 		t.Errorf("a hand-made worker was touched: %+v", w)
 	}
-	if w := got["Mine"]; w.ID != "mine" || !w.FromFile {
-		t.Errorf("identical worker not adopted: %+v", w)
+	// A hand-made worker with the file's command is left exactly as it
+	// is, and the file's is not added beside it.
+	if w := got["Mine"]; w.ID != "mine" || w.FromFile || !w.AutoStart || w.Name != "Mine" {
+		t.Errorf("a hand-made worker was adopted: %+v", w)
+	}
+	if _, ok := got["Q"]; ok {
+		t.Error("a duplicate of a hand-made worker was added")
+	}
+	if !strings.Contains(strings.Join(p.Notes, " "), `"Mine"`) {
+		t.Errorf("no note about the hand-made worker: %v", p.Notes)
 	}
 	if len(got) != 4 {
 		t.Errorf("workers = %+v", got)

@@ -44,6 +44,11 @@ func (a *App) InstallMSSQL(ctx context.Context, progress func(string)) (string, 
 	if err := mssql.Install(ctx, a.Paths, pw, progress); err != nil {
 		return "", err
 	}
+	// Pulling the image took minutes: read what others saved meanwhile
+	// before saving.
+	if err := a.reloadState(); err != nil {
+		return "", err
+	}
 	a.State.Config.MSSQL = mssql.Series
 	a.State.Config.MSSQLStopped = false
 	if err := a.State.Save(); err != nil {
@@ -58,6 +63,11 @@ func (a *App) StartMSSQL() error {
 		return errMSSQLNotInstalled
 	}
 	if err := mssql.Start(a.Paths); err != nil {
+		return err
+	}
+	// The start can take a while: what others saved meanwhile is read
+	// again before this change is saved.
+	if err := a.reloadState(); err != nil {
 		return err
 	}
 	a.State.Config.MSSQLStopped = false

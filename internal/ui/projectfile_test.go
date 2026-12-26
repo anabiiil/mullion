@@ -2,6 +2,8 @@ package ui
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net/http/httptest"
 	"os"
@@ -12,6 +14,8 @@ import (
 
 	"pm/internal/app"
 	"pm/internal/config"
+	"pm/internal/selfupdate"
+	"pm/internal/sysproc"
 )
 
 // projectFileSandbox is a panel over a sandbox HOME with a PHP site
@@ -262,5 +266,127 @@ func TestProjectFileStatusNamesTheRunningApply(t *testing.T) {
 	postJSON(t, srv, "/api/project/file/status", map[string]string{"site": "shop"}, &st)
 	if st.Job != "" {
 		t.Errorf("a finished job is still named: %q", st.Job)
+	}
+}
+
+// M6: other installs may run while the setup commands do; M2: the card
+// plans for its own site when two share a folder.
+func TestProjectFileApplyLetsInstallsRunDuringSetup(t *testing.T) {
+	dir, srv, _ := projectFileSandbox(t)
+	if err := os.WriteFile(filepath.Join(dir, "mullion.yml"), []byte("version: 1\nsetup:\n  - echo hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a, err := app.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.State.AddSite(config.Site{Name: "shop-admin", Path: dir, Kind: "php"})
+	if err := a.State.Save(); err != nil {
+		t.Fatal(err)
+	}
+	var st struct {
+		Plan *app.UpPlan `json:"plan"`
+	}
+	postJSON(t, srv, "/api/project/file/status", map[string]string{"site": "shop-admin"}, &st)
+	if st.Plan == nil || st.Plan.Site != "shop-admin" {
+		t.Fatalf("plan for %+v", st.Plan)
+	}
+	free := make(chan bool, 1)
+	projectUpRun = func(ctx context.Context, a *app.App, p *app.UpPlan, out io.Writer, progress func(string)) error {
+		if jobs.installMu.TryLock() {
+			jobs.installMu.Unlock()
+			t.Error("installMu not held before setup")
+		}
+		app.BeforeSetup(ctx)
+		ok := jobs.installMu.TryLock()
+		if ok {
+			jobs.installMu.Unlock()
+		}
+		free <- ok
+		return nil
+	}
+	var res struct{ Job string }
+	if ok, msg := postJSON(t, srv, "/api/project/file/apply", map[string]string{"site": "shop-admin", "hash": st.Plan.Hash}, &res); !ok {
+		t.Fatal(msg)
+	}
+	select {
+	case ok := <-free:
+		if !ok {
+			t.Error("installMu still held during setup")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("job did not run")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if s, ok := jobs.get(res.Job); ok && s.Done {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !jobs.installMu.TryLock() {
+		t.Error("installMu not released at the end")
+	} else {
+		jobs.installMu.Unlock()
+	}
+}
+
+// While `mullion up` sets a site up, it can't be unlinked or renamed and
+// Mullion can't be upgraded.
+func TestPanelRefusesWhileUpRuns(t *testing.T) {
+	_, srv, _ := projectFileSandbox(t)
+	a, err := app.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := upgradeRun
+	upgradeRun = func(context.Context, selfupdate.Reporter) (selfupdate.Result, error) {
+		t.Error("an upgrade ran during up")
+		return selfupdate.Result{}, errors.New("no")
+	}
+	defer func() { upgradeRun = old }()
+	rec := fmt.Sprintf(`{"pid":%d,"exe":%q}`, os.Getpid(), sysproc.ProcessName(os.Getpid()))
+	if err := os.WriteFile(filepath.Join(a.Paths.PidsDir(), "up-shop.json"), []byte(rec), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for path, body := range map[string]map[string]string{
+		"/api/sites/unlink":  {"name": "shop"},
+		"/api/sites/rename":  {"name": "shop", "newName": "shop2"},
+		"/api/upgrade/start": {},
+	} {
+		if ok, msg := postJSON(t, srv, path, body, nil); ok || !strings.Contains(msg, "mullion up") {
+			t.Errorf("%s: %v %s", path, ok, msg)
+		}
+	}
+}
+
+// N9: the card of a --build twin says which site the file describes and
+// offers nothing to apply.
+func TestProjectFileCardOfABuildTwin(t *testing.T) {
+	dir, srv, runs := projectFileSandbox(t)
+	if err := os.WriteFile(filepath.Join(dir, "mullion.yml"), []byte("version: 1\nname: shop\nsetup:\n  - echo hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a, err := app.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.State.AddSite(config.Site{Name: "shop-build", Path: dir, Kind: "static", BuildDir: "dist"})
+	if err := a.State.Save(); err != nil {
+		t.Fatal(err)
+	}
+	var st struct {
+		Describes string      `json:"describes"`
+		Plan      *app.UpPlan `json:"plan"`
+	}
+	postJSON(t, srv, "/api/project/file/status", map[string]string{"site": "shop-build"}, &st)
+	if st.Describes != "shop" || st.Plan != nil {
+		t.Errorf("twin status = %+v", st)
+	}
+	if ok, _ := postJSON(t, srv, "/api/project/file/apply", map[string]string{"site": "shop-build", "hash": "x"}, nil); ok {
+		t.Error("the twin's card applied")
+	}
+	if len(*runs) != 0 {
+		t.Error("ran")
 	}
 }

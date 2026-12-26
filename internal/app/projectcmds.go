@@ -282,7 +282,16 @@ func (a *App) RunProjectCommand(ctx context.Context, siteName, command string, o
 // runProjectCmd is RunProjectCommand for a command already built (the
 // Performance tab adjusts its environment first).
 func runProjectCmd(ctx context.Context, cmd *exec.Cmd, command string, onOutput func([]byte)) (int, error) {
-	ctx, cancel := context.WithTimeout(ctx, projectCmdTimeout)
+	return runProjectCmdFor(ctx, cmd, command, onOutput, projectCmdTimeout)
+}
+
+// runProjectCmdFor is runProjectCmd with its own time limit (0 = none:
+// only cancelling ctx stops it).
+func runProjectCmdFor(ctx context.Context, cmd *exec.Cmd, command string, onOutput func([]byte), limit time.Duration) (int, error) {
+	cancel := func() {}
+	if limit > 0 {
+		ctx, cancel = context.WithTimeout(ctx, limit)
+	}
 	defer cancel()
 	w := outputFunc(onOutput)
 	cmd.Stdout = w
@@ -299,10 +308,12 @@ func runProjectCmd(ctx context.Context, cmd *exec.Cmd, command string, onOutput 
 	select {
 	case err = <-done:
 	case <-ctx.Done():
-		workers.KillTree(cmd.Process.Pid)
+		// Waits until the whole group is gone: the caller (Ctrl+C in
+		// mullion up) may exit right after.
+		workers.EndTree(cmd.Process.Pid)
 		<-done
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return -1, fmt.Errorf("`%s` did not finish within %s and was stopped", command, projectCmdTimeout)
+			return -1, fmt.Errorf("`%s` did not finish within %s and was stopped", command, limit)
 		}
 		return -1, ctx.Err()
 	}

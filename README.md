@@ -593,8 +593,25 @@ starts before the setup commands are done.
   switched, uninstalled or dropped. An existing `.env` is never edited;
   its differences are listed.
 - Workers from the file are marked: `up` updates them and removes the
-  ones that left the file. Workers you added by hand are never touched.
-- A step that fails stops the run; running `up` again continues.
+  ones that left the file. Workers you added by hand are never touched;
+  when one already runs the same command, the file's is not added beside
+  it (the plan says so).
+- The plan names what it replaces (`PHP 8.3.1 → 8.4.1`, `domains: api
+  (removes admin)`), says when the project's database exists already
+  (the setup commands then work on it), lists the values the new `.env`
+  gets (passwords hidden), and shows what the dev server will run from
+  `package.json` (`npm install`, `npm run dev` and the script's text).
+- A Node site whose dev server already runs is paused while the setup
+  commands change its dependencies, then started again. Setup commands
+  have no time limit; Ctrl+C (or Stop in the panel) ends them and what
+  they started.
+- A step that fails stops the run; running `up` again continues and
+  finishes what the stopped run left (only what that run did). After
+  starting FrankenPHP, Octane, the dev server or workers, `up` checks
+  that they really run and shows the log when they don't.
+- While `up` runs, opening the site shows a "being set up" page instead
+  of starting its dev server, and upgrading Mullion, updating or
+  removing PHP and Node, and unlinking or renaming the site wait for it.
 
 **`mullion init`** writes `mullion.yml` from a linked site's current
 state: PHP branch, Node major, server, HTTPS, domains, workers, the

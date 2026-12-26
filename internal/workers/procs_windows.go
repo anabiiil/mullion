@@ -49,6 +49,10 @@ func KillTree(pid int) {
 	terminate(pid, 0)
 }
 
+// EndTree terminates a process and its child tree and returns when
+// taskkill is done (it is synchronous).
+func EndTree(pid int) { KillTree(pid) }
+
 func comspec() string {
 	if c := os.Getenv("ComSpec"); c != "" {
 		return c

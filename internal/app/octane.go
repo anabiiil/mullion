@@ -92,7 +92,8 @@ type composerLockInfo struct {
 
 func readComposerLock(dir string) composerLockInfo {
 	var out composerLockInfo
-	data, err := os.ReadFile(filepath.Join(dir, "composer.lock"))
+	// From the repository: a regular file, bounded.
+	data, err := readBoundedFile(filepath.Join(dir, "composer.lock"), maxComposerLock)
 	if err != nil {
 		return out
 	}

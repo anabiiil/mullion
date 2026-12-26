@@ -31,6 +31,11 @@ func (a *App) InstallRedis(ctx context.Context, progress redis.Progress) (string
 	if err != nil {
 		return "", err
 	}
+	// The download (or build) took minutes: read what others saved
+	// meanwhile before saving (the caller's state must be saved already).
+	if err := a.reloadState(); err != nil {
+		return "", err
+	}
 	c := &a.State.Config
 	prev := c.Redis
 	if prev != "" && prev != v {
@@ -78,6 +83,11 @@ func (a *App) StartRedis() error {
 		return errRedisNotInstalled
 	}
 	if err := redis.Start(a.Paths, v); err != nil {
+		return err
+	}
+	// The start can take a while: what others saved meanwhile is read
+	// again before this change is saved.
+	if err := a.reloadState(); err != nil {
 		return err
 	}
 	a.State.Config.RedisStopped = false

@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"pm/internal/config"
 	"pm/internal/redis"
@@ -196,4 +197,46 @@ func TestProjectEnvReadStaysInProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.plan(dz, UpOptions{})
+}
+
+// Every project file planning reads is bounded: .nvmrc and composer.lock
+// behind a link to a pipe (which would block an open) or to another place
+// are not followed, and PlanUp returns.
+func TestPlanUpReadsNoUnboundedProjectFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks and pipes")
+	}
+	b := newUpBox(t)
+	pipe := filepath.Join(t.TempDir(), "pipe")
+	if err := mkfifo(pipe); err != nil {
+		t.Skip("no mkfifo:", err)
+	}
+	dir := filepath.Join(t.TempDir(), "app")
+	writeFiles(t, dir, map[string]string{"artisan": "", "composer.json": `{"require":{"laravel/octane":"^2"}}`, "package.json": "{}",
+		"mullion.yml": "version: 1\nnode: \"22\"\nserver: octane\n"})
+	for _, name := range []string{".nvmrc", "composer.lock"} {
+		if err := os.Symlink(pipe, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(b.a.Paths.NodeVersionDir("22.1.0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := b.a.PlanUp(dir, UpOptions{}); done <- err }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("PlanUp blocked on a project file")
+	}
+	// The limits: composer.lock up to 20 MB, .nvmrc small.
+	big := filepath.Join(t.TempDir(), "p")
+	writeFiles(t, big, map[string]string{"composer.lock": `{"packages":[{"name":"laravel/octane","version":"v2.12.0"}],"pad":"` + strings.Repeat("x", 2<<20) + `"}`})
+	if !readComposerLock(big).OctaneInstalled {
+		t.Error("a 2 MB composer.lock was not read")
+	}
+	writeFiles(t, big, map[string]string{".nvmrc": strings.Repeat("9", 5000)})
+	if got := b.a.nodeArgFor(config.Site{Path: big}); got != b.a.State.Config.GlobalNode {
+		t.Errorf("an oversized .nvmrc was used: %q", got[:10])
+	}
 }

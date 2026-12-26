@@ -858,7 +858,10 @@ func registerProjectFile(api apiRegistrar) {
 		Site string `json:"site"`
 	}
 	planFor := func(a *app.App, s *config.Site) (*app.UpPlan, error) {
-		return a.PlanUp(s.Path, app.UpOptions{})
+		if other := buildTwinOf(a, s); other != "" {
+			return nil, fmt.Errorf("this folder's mullion.yml describes %s — apply it from that site", other)
+		}
+		return a.PlanUp(s.Path, app.UpOptions{Site: s.Name})
 	}
 	api("/api/project/file/status", func(a *app.App, r *http.Request) (any, error) {
 		var in siteReq
@@ -874,6 +877,10 @@ func registerProjectFile(api apiRegistrar) {
 			return map[string]any{"exists": false}, nil
 		}
 		out := map[string]any{"exists": true, "file": filepath.Base(path)}
+		if other := buildTwinOf(a, s); other != "" {
+			out["describes"] = other // a --build twin: the file is the other site's
+			return out, nil
+		}
 		if id := runningApply(s.Name); id != "" {
 			out["job"] = id
 		}
@@ -975,23 +982,48 @@ func registerProjectFile(api apiRegistrar) {
 		if !claimPackageOp(in.Site) {
 			return nil, fmt.Errorf("a package operation is still running for %s — wait for it to finish", in.Site)
 		}
+		// One Apply per folder too (sites can share one).
+		folder := "folder:" + strings.ToLower(filepath.Clean(s.Path))
+		if !claimPackageOp(folder) {
+			releasePackageOp(in.Site)
+			return nil, errors.New("mullion.yml is being applied for this folder already — wait for it to finish")
+		}
 		// It installs runtimes, engines and services: one install at a
 		// time, like the panel's other install jobs.
 		if !jobs.installMu.TryLock() {
+			releasePackageOp(folder)
 			releasePackageOp(in.Site)
 			return nil, errors.New("another install is already in progress — wait for it to finish and try again")
 		}
 		id := startCancellable(func(ctx context.Context, setStatus func(string), appendLog func([]byte)) (any, error) {
-			defer jobs.installMu.Unlock()
+			// Held for the installs only: other installs may run while the
+			// setup commands do (they can take an hour).
+			var once sync.Once
+			unlock := func() { once.Do(jobs.installMu.Unlock) }
+			defer unlock()
 			defer releasePackageOp(in.Site)
+			defer releasePackageOp(folder)
 			setStatus("Applying " + p.File + "…")
-			return nil, projectUpRun(ctx, a, p, outputWriter(appendLog), setStatus)
+			return nil, projectUpRun(app.WithBeforeSetup(ctx, unlock), a, p, outputWriter(appendLog), setStatus)
 		})
 		projectFileRuns.Lock()
 		projectFileRuns.m[s.Name] = id
 		projectFileRuns.Unlock()
 		return map[string]any{"job": id}, nil
 	})
+}
+
+// buildTwinOf names the site a --build twin's folder file describes ("" for
+// any other site): a static twin shows the file but doesn't apply it.
+func buildTwinOf(a *app.App, s *config.Site) string {
+	if s.Kind != "static" {
+		return ""
+	}
+	other := a.ProjectFileSite(s.Path)
+	if o := a.State.FindSite(other); o == nil || o.Kind == "static" || strings.EqualFold(o.Name, s.Name) {
+		return ""
+	}
+	return other
 }
 
 // outputWriter adapts a job's appendLog to an io.Writer (each chunk is

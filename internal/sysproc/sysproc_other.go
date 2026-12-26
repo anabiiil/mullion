@@ -228,3 +228,17 @@ func PortActive(port int) bool {
 	}
 	return strings.Contains(string(out), "ESTABLISHED")
 }
+
+// ProcessName is the executable name of a running process ("" when no
+// process has that pid). It reads ps, so a reused pid shows the program
+// that holds it now.
+func ProcessName(pid int) string {
+	if pid <= 0 {
+		return ""
+	}
+	out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "comm=").Output()
+	if err != nil {
+		return ""
+	}
+	return filepath.Base(strings.TrimSpace(string(out)))
+}

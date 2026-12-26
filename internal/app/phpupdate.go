@@ -120,6 +120,9 @@ type PHPUpdateResult struct {
 // branch. See the file comment for the steps and their guarantees.
 func (a *App) UpdatePHP(ctx context.Context, version string, opts PHPUpdateOptions) (PHPUpdateResult, error) {
 	var res PHPUpdateResult
+	if site := UpBusy(a.Paths); site != "" {
+		return res, errUpBusy(site, "update PHP")
+	}
 	sel, err := phpver.ParseSelector(version)
 	if err != nil {
 		return res, err

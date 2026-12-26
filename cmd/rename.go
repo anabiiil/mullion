@@ -32,6 +32,9 @@ first names the site to rename.`,
 		if site == nil {
 			return fmt.Errorf("no site named %q", oldName)
 		}
+		if err := a.CheckNotSettingUp(site.Name, "rename it"); err != nil {
+			return err
+		}
 		if site.Kind == "node" {
 			devserver.Stop(a.Paths, site.Name)
 		}

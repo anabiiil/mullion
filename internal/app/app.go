@@ -208,7 +208,8 @@ func (a *App) nodeArgFor(s config.Site) string {
 	if s.Node != "" {
 		return s.Node
 	}
-	if data, err := os.ReadFile(filepath.Join(s.Path, ".nvmrc")); err == nil {
+	// From the repository: a regular file, bounded.
+	if data, err := readBoundedFile(filepath.Join(s.Path, ".nvmrc"), maxNvmrc); err == nil {
 		if v := strings.TrimSpace(string(data)); v != "" {
 			return v
 		}
@@ -245,6 +246,11 @@ func (a *App) EnsureDevServers() map[string]int {
 	ports := map[string]int{}
 	for _, s := range a.State.Sites {
 		if s.Kind != "node" || s.Mode == "build" || s.DevPaused {
+			continue
+		}
+		// `mullion up` is setting the site up (its setup commands change
+		// the dependencies): only that up starts its dev server.
+		if a.upBlocked(s.Name) {
 			continue
 		}
 		if devserver.Running(a.Paths, s.Name) == 0 {
@@ -407,6 +413,11 @@ func SwitchDatabase(ctx context.Context, a *App, version string, migrate bool) (
 	if err := mysql.Install(ctx, a.Paths, version); err != nil {
 		return "", err
 	}
+	// The download took minutes: read what others saved meanwhile (the
+	// caller's state must be saved already).
+	if err := a.reloadState(); err != nil {
+		return "", err
+	}
 
 	prev := a.State.Config.MySQL
 	switching := prev != "" && prev != version
@@ -458,6 +469,10 @@ func SwitchDatabase(ctx context.Context, a *App, version string, migrate bool) (
 		fmt.Println("Old data directory kept at", backup)
 	}
 
+	// The export and the stop can take minutes too.
+	if err := a.reloadState(); err != nil {
+		return backupDir, err
+	}
 	a.State.Config.MySQL = version
 	if err := a.State.Save(); err != nil {
 		return backupDir, err

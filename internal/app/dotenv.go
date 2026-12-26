@@ -19,8 +19,13 @@ import (
 	"strings"
 )
 
-// maxEnvExample bounds the .env.example read (a real one is a few KB).
-const maxEnvExample = 1 << 20
+// Limits for reading the project's own files: most are a few KB; a real
+// composer.lock passes 1 MB; .nvmrc holds one version.
+const (
+	maxProjectText  = 1 << 20
+	maxComposerLock = 20 << 20
+	maxNvmrc        = 1 << 10
+)
 
 // envPlainRe is what a .env value may hold without quotes, for Laravel's
 // dotenv and the others alike.
@@ -134,14 +139,16 @@ func resolveInProject(dir, rel string) (string, error) {
 // readEnvExample reads the project's .env.example: a regular file inside
 // the project (a link to one inside is fine), at most 1 MB. The error is
 // os.ErrNotExist (test with os.IsNotExist) when there is none.
-func readEnvExample(dir string) ([]byte, error) { return readProjectText(dir, ".env.example") }
+func readEnvExample(dir string) ([]byte, error) {
+	return readProjectText(dir, ".env.example", maxProjectText)
+}
 
 // readProjectText reads one of the project's own files (.env,
 // .env.example, composer.json): it must be a regular file inside the
 // project — a link to another place, a device (/dev/zero) or a pipe is
-// refused — and at most 1 MB. The error is os.ErrNotExist when the file
-// isn't there.
-func readProjectText(dir, name string) ([]byte, error) {
+// refused — and at most limit bytes. The error is os.ErrNotExist when
+// the file isn't there.
+func readProjectText(dir, name string, limit int64) ([]byte, error) {
 	if _, err := os.Lstat(filepath.Join(dir, name)); err != nil {
 		return nil, err
 	}
@@ -170,12 +177,39 @@ func readProjectText(dir, name string) ([]byte, error) {
 	if !st.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", name)
 	}
-	data, err := io.ReadAll(io.LimitReader(f, maxEnvExample+1))
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > maxEnvExample {
-		return nil, fmt.Errorf("%s is larger than 1 MB", name)
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("%s is larger than %d KB", name, limit>>10)
+	}
+	return data, nil
+}
+
+// readBoundedFile reads a regular file (links followed, as they always
+// were for .nvmrc and composer.lock in a monorepo) of at most limit
+// bytes; a pipe or device is refused before it is opened.
+func readBoundedFile(path string, limit int64) ([]byte, error) {
+	if st, err := os.Stat(path); err != nil {
+		return nil, err
+	} else if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", filepath.Base(path))
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", filepath.Base(path))
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("%s is larger than %d KB", filepath.Base(path), limit>>10)
 	}
 	return data, nil
 }

@@ -6,6 +6,7 @@ package mysql
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -554,15 +555,32 @@ func renderIni(paths pmdir.Paths, version, goos string) string {
 	return strings.Join(append(lines, ""), newline)
 }
 
+// listTimeout bounds UserDatabases.
+var listTimeout = 10 * time.Second
+
 // UserDatabases lists the databases on the running server, minus the
 // system schemas that must not be copied between versions.
+//
+// It gives up after listTimeout: a port that accepts and never answers
+// must not hang the caller (the panel's Project file card lists them).
 func UserDatabases(paths pmdir.Paths, version string) ([]string, error) {
-	out, err := withPassword(proc.Quiet(clientExe(paths, version),
+	cmd := withPassword(proc.Quiet(clientExe(paths, version),
 		"--user=root", "--host=127.0.0.1", fmt.Sprintf("--port=%d", Port),
-		"-N", "-e", "SHOW DATABASES")).Output()
+		"--connect-timeout=5", "-N", "-e", "SHOW DATABASES"))
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("listing databases: %w", err)
+	}
+	timer := time.AfterFunc(listTimeout, func() { _ = cmd.Process.Kill() })
+	err := cmd.Wait()
+	if !timer.Stop() {
+		return nil, fmt.Errorf("listing databases: the server did not answer within %s", listTimeout)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("listing databases: %w", err)
 	}
+	out := stdout.Bytes()
 	system := map[string]bool{
 		"mysql": true, "information_schema": true,
 		"performance_schema": true, "sys": true,
