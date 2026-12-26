@@ -27,7 +27,7 @@ const (
 	MaxWorkers  = 50
 	MaxDomains  = 100
 	MaxCommand  = 4096 // bytes per command
-	maxNameLen  = 80   // worker names
+	maxNameLen  = 200  // worker names (Mullion uses the command when no name is given)
 	maxBuildDir = 200
 )
 

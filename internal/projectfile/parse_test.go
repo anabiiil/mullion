@@ -160,8 +160,10 @@ func TestParseErrors(t *testing.T) {
 		{"root is a scalar", "hello\n", 1, "mapping"},
 		{"syntax error", "version: 1\nname: [a\n", 0, "line"},
 		{"version missing", "name: shop\n", 0, "version"},
-		{"version zero", "version: 0\n", 1, "version"},
-		{"version text", "version: \"1\"\n", 1, "version"},
+		{"version zero", "version: 0\n", 1, "version 0 is not valid"},
+		{"version text", "version: \"1\"\n", 1, "whole number"},
+		{"version word", "version: x\n", 1, "whole number"},
+		{"custom tag on a key", "version: 1\n!!python/name:os.system name: x\n", 2, "tag"},
 		{"version float", "version: 1.5\n", 1, "version"},
 		{"version negative", "version: -1\n", 1, "version"},
 		{"version hex", "version: 0x1\n", 1, "version"},
@@ -214,6 +216,10 @@ func TestParseErrors(t *testing.T) {
 		{"build_dir trailing slash", "version: 1\nbuild_dir: dist/\n", 2, "build_dir"},
 		{"build_dir backslash", "version: 1\nbuild_dir: 'a\\b'\n", 2, "forward slashes"},
 		{"build_dir drive", "version: 1\nbuild_dir: 'C:\\x'\n", 2, "build_dir"},
+		{"build_dir device nul", "version: 1\nbuild_dir: nul\n", 2, "reserved device name"},
+		{"build_dir device con ext", "version: 1\nbuild_dir: web/CON.txt\n", 2, "reserved device name"},
+		{"build_dir device com1", "version: 1\nbuild_dir: com1\n", 2, "reserved device name"},
+		{"build_dir device lpt9", "version: 1\nbuild_dir: a/lpt9\n", 2, "reserved device name"},
 		{"build_dir drive relative", "version: 1\nbuild_dir: 'C:x'\n", 2, "build_dir"},
 		{"build_dir unc", "version: 1\nbuild_dir: '//host/share'\n", 2, "build_dir"},
 		{"database no engine", "version: 1\ndatabase:\n  name: shop\n", 2, "engine"},
@@ -239,13 +245,18 @@ func TestParseErrors(t *testing.T) {
 		{"worker duplicate names", "version: 1\nworkers:\n  - name: Q\n    command: x\n  - name: Q\n    command: y\n", 5, "twice"},
 		{"worker duplicate names case", "version: 1\nworkers:\n  - name: Q\n    command: x\n  - name: q\n    command: y\n", 5, "twice"},
 		{"worker autostart text", "version: 1\nworkers:\n  - name: Q\n    command: x\n    autostart: on\n", 5, "true or false"},
+		{"worker name padded", "version: 1\nworkers:\n  - name: \" Q\"\n    command: x\n", 3, "start or end"},
+		{"worker command padded", "version: 1\nworkers:\n  - name: Q\n    command: \"x \"\n", 4, "start or end"},
+		{"worker names equal after trim", "version: 1\nworkers:\n  - name: Q\n    command: x\n  - name: \"Q \"\n    command: y\n", 5, "start or end"},
 		{"worker command empty", "version: 1\nworkers:\n  - name: Q\n    command: \"  \"\n", 4, "command"},
 		{"setup not a list", "version: 1\nsetup: composer install\n", 2, "list"},
 		{"setup empty entry", "version: 1\nsetup:\n  - composer install\n  - ''\n", 4, "setup"},
 		{"setup null entry", "version: 1\nsetup:\n  - composer install\n  -\n", 4, "setup"},
 		{"setup nested list", "version: 1\nsetup:\n  - [a, b]\n", 3, "setup"},
 		{"setup block scalar", "version: 1\nsetup:\n  - |\n    a\n    b\n", 3, "one line"},
-		{"setup folded", "version: 1\nsetup:\n  - >\n    a\n    b\n", 3, "one line"},
+		{"setup folded", "version: 1\nsetup:\n  - >\n    a\n    b\n", 3, "`>-`"},
+		{"setup literal one line", "version: 1\nsetup:\n  - |\n    npm ci\n", 3, "`|-`"},
+		{"worker command block", "version: 1\nworkers:\n  - name: Q\n    command: >\n      php artisan queue:work\n", 4, "`>-`"},
 		{"setup newline escape", "version: 1\nsetup:\n  - \"a\\nb\"\n", 3, "one line"},
 		{"setup ESC", "version: 1\nsetup:\n  - \"echo \\e[2J\"\n", 3, "U+001B"},
 		{"setup ESC hex", "version: 1\nsetup:\n  - \"echo \\x1b[8m\"\n", 3, "control character"},
@@ -268,7 +279,7 @@ func TestParseErrors(t *testing.T) {
 		{"worker command newline", "version: 1\nworkers:\n  - name: Q\n    command: \"x\\ny\"\n", 4, "one line"},
 		{"worker name ESC", "version: 1\nworkers:\n  - name: \"Q\\e[2K\"\n    command: x\n", 3, "control character"},
 		{"worker name tab", "version: 1\nworkers:\n  - name: \"Q\\tR\"\n    command: x\n", 3, "control character"},
-		{"worker name too long", "version: 1\nworkers:\n  - name: " + strings.Repeat("a", 81) + "\n    command: x\n", 3, "name"},
+		{"worker name too long", "version: 1\nworkers:\n  - name: " + strings.Repeat("a", 201) + "\n    command: x\n", 3, "name"},
 		{"name ESC", "version: 1\nname: \"a\\eb\"\n", 2, "control character"},
 		{"build_dir ESC", "version: 1\nbuild_dir: \"a\\eb\"\n", 2, "control character"},
 		{"domain bidi", "version: 1\ndomains: [\"a\\u202Eb\"]\n", 2, "U+202E"},
@@ -327,12 +338,7 @@ func expectError(t *testing.T, err error, line int, want string) {
 			t.Errorf("error does not say line %d: %q", line, err.Error())
 		}
 	}
-	for _, r := range err.Error() {
-		if r < ' ' && r != '\n' || r == 0x7f || (r >= 0x80 && r <= 0x9f) || (r >= 0x200b && r <= 0x200f) || (r >= 0x2028 && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) || r == 0xfeff {
-			t.Errorf("error message carries control character %U: %q", r, err.Error())
-			break
-		}
-	}
+	assertPrintable(t, err.Error(), true)
 }
 
 func itoa(n int) string {

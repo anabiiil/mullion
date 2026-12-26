@@ -93,7 +93,8 @@ func TestRoundTrip(t *testing.T) {
 		Setup:    nasty,
 	}
 	for i, c := range nasty {
-		f.Workers = append(f.Workers, Worker{Name: "w" + itoa(i+1) + " " + c, Command: c, AutoStart: i%2 == 0})
+		// Mullion trims worker names and commands, so the file may not carry the padding.
+		f.Workers = append(f.Workers, Worker{Name: "w" + itoa(i+1) + " " + strings.TrimSpace(c), Command: strings.TrimSpace(c), AutoStart: i%2 == 0})
 	}
 	data, err := f.Marshal()
 	if err != nil {
@@ -149,6 +150,7 @@ func FuzzParse(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte) {
 		got, err := Parse(data)
 		if err != nil {
+			assertPrintable(t, err.Error(), true)
 			return
 		}
 		out, err := got.Marshal()

@@ -10,7 +10,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
@@ -46,7 +45,7 @@ func (e *ParseError) name() string {
 
 func (e *ParseError) Error() string {
 	if len(e.Problems) == 1 {
-		return e.name() + e.Problems[0].where() + ": " + e.Problems[0].Msg
+		return e.name() + e.Problems[0].where() + ": " + clean(e.Problems[0].Msg)
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s has %d problems:", e.name(), len(e.Problems))
@@ -55,7 +54,7 @@ func (e *ParseError) Error() string {
 		if p.Line > 0 {
 			fmt.Fprintf(&b, "line %d: ", p.Line)
 		}
-		b.WriteString(p.Msg)
+		b.WriteString(clean(p.Msg))
 	}
 	return b.String()
 }
@@ -142,7 +141,7 @@ func parse(data []byte, file string) (f *File, err error) {
 		if errors.Is(err, io.EOF) {
 			return fail(0, "the file is empty; it needs at least `version: 1`")
 		}
-		return failYAML(file, err)
+		return failYAML(file, data, err)
 	}
 	var extra yaml.Node
 	switch err := dec.Decode(&extra); {
@@ -153,7 +152,7 @@ func parse(data []byte, file string) (f *File, err error) {
 		}
 		return fail(line, "only one YAML document is allowed; remove the extra `---` section")
 	case !errors.Is(err, io.EOF):
-		return failYAML(file, err)
+		return failYAML(file, data, err)
 	}
 	if len(doc.Content) == 0 {
 		return fail(0, "the file is empty; it needs at least `version: 1`")
@@ -179,20 +178,78 @@ func parse(data []byte, file string) (f *File, err error) {
 	return nil, pe
 }
 
-var yamlLineRE = regexp.MustCompile(`line (\d+)`)
+var (
+	yamlLineRE   = regexp.MustCompile(`line \d+`)
+	yamlAnchorRE = regexp.MustCompile(`^unknown anchor '(.*)' referenced$`)
+)
 
 // failYAML turns a syntax error of the YAML library into a problem with
-// its line.
-func failYAML(file string, err error) (*File, error) {
+// the line where the text stops being valid.
+func failYAML(file string, data []byte, err error) (*File, error) {
+	line := yamlErrorLine(data, err)
 	msg := strings.TrimPrefix(err.Error(), "yaml: ")
-	line := 0
-	if m := yamlLineRE.FindStringSubmatch(msg); m != nil {
-		line, _ = strconv.Atoi(m[1])
-		msg = strings.TrimSpace(strings.Replace(msg, m[0], "", 1))
-		msg = strings.TrimPrefix(msg, ":")
-		msg = strings.TrimSpace(msg)
+	msg = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(yamlLineRE.ReplaceAllString(msg, "")), ":"))
+	if m := yamlAnchorRE.FindStringSubmatch(msg); m != nil {
+		msg = fmt.Sprintf("*%s refers to an anchor that is not defined above it (write &name on the value first)", strings.Trim(show(m[1]), `"`))
+	} else {
+		msg = clean(msg)
 	}
-	return nil, &ParseError{File: file, Problems: []Problem{{Line: line, Msg: "not valid YAML: " + clean(msg)}}}
+	switch {
+	case strings.Contains(msg, "end of stream"):
+		msg += " (a quote, list or block that starts near this line is never closed)"
+	case strings.Contains(msg, "',' or ']'") || strings.Contains(msg, "',' or '}'"):
+		msg += " (a [ ] list or { } mapping that starts near this line is never closed, or is missing a comma)"
+	}
+	return nil, &ParseError{File: file, Problems: []Problem{{Line: line, Msg: "not valid YAML: " + msg}}}
+}
+
+// firstYAMLError parses every document of data and returns the first
+// syntax error, if any.
+func firstYAMLError(data []byte) error {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	for {
+		var n yaml.Node
+		if err := dec.Decode(&n); err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+	}
+}
+
+func normYAMLError(err error) string { return yamlLineRE.ReplaceAllString(err.Error(), "line") }
+
+// yamlErrorLine finds the line of a YAML syntax error. The library's own
+// line is not dependable (it is often one too low, comes from the wrong
+// place, or is missing), so the line is found by the text itself: the
+// first line whose end already makes the text fail with the same error.
+// Shorter prefixes parse, or fail differently (a list that is merely not
+// closed yet), so a binary search over whole-line prefixes is enough.
+func yamlErrorLine(data []byte, full error) int {
+	want := normYAMLError(full)
+	var ends []int
+	for i, c := range data {
+		if c == '\n' {
+			ends = append(ends, i+1)
+		}
+	}
+	if len(data) > 0 && data[len(data)-1] != '\n' {
+		ends = append(ends, len(data))
+	}
+	if len(ends) == 0 {
+		return 0
+	}
+	lo, hi := 1, len(ends)
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if err := firstYAMLError(data[:ends[mid-1]]); err != nil && normYAMLError(err) == want {
+			hi = mid
+		} else {
+			lo = mid + 1
+		}
+	}
+	return lo
 }
 
 // ---------------------------------------------------------------------
@@ -284,6 +341,10 @@ func (d *decoder) text(n *yaml.Node, label string) (s string, present, ok bool) 
 	if isNull(n) {
 		return "", false, true
 	}
+	if n.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0 && strings.HasSuffix(n.Value, "\n") && !strings.Contains(strings.TrimSuffix(n.Value, "\n"), "\n") {
+		d.add(n.Line, "%s is written as a | or > block, which ends with a line break; write `>-` or `|-` (no final line break), or put the text in quotes", label)
+		return "", false, false
+	}
 	return n.Value, true, true
 }
 
@@ -356,6 +417,9 @@ func (d *decoder) mapping(n *yaml.Node, path, label string, allowed []string, fn
 		if d.visits++; d.visits > maxVisits { // every pair counts, even an unknown key
 			d.tooBig(kn.Line)
 			return
+		}
+		if d.badTag(kn, "a key in "+label) {
+			continue
 		}
 		if kn.Kind != yaml.ScalarNode || kn.ShortTag() == "!!merge" || kn.Tag == "!!merge" {
 			if kn.Kind == yaml.ScalarNode {
@@ -431,7 +495,10 @@ func (d *decoder) root(n *yaml.Node) *File {
 	d.mapping(n, "", "the file", topKeys, func(p string, v *yaml.Node) {
 		switch p {
 		case "version":
-			if x, present, ok := d.integer(v, "version", " (this Mullion reads version 1)"); ok && present {
+			if x, present, ok := d.integer(v, "version", " (this Mullion reads version 1, written without quotes)"); ok && present {
+				if x == 0 {
+					d.add(d.lines[p], "version 0 is not valid; this Mullion reads version %d (start the file with `version: 1`)", CurrentVersion)
+				}
 				f.Version, hasVersion = x, true
 			}
 		case "name":
@@ -721,26 +788,61 @@ func (v *validator) buildDir(s string) {
 	if !v.plain("build_dir", "build_dir", s) || s == "" {
 		return
 	}
+	if msg := buildDirIssue(s); msg != "" {
+		v.add("build_dir", "%s", msg)
+	}
+}
+
+// buildDirIssue says what is wrong with a build folder, or returns "".
+func buildDirIssue(s string) string {
 	switch {
 	case strings.Contains(s, `\`):
-		v.add("build_dir", "build_dir %s uses backslashes; write it with forward slashes, like %s", show(s), show(strings.ReplaceAll(s, `\`, "/")))
-	case strings.HasPrefix(s, "/") || strings.Contains(s, ":"):
-		v.add("build_dir", "build_dir %s must be a folder inside the project, written relative to it, like \"dist\" (no leading /, no drive letter)", show(s))
-	case strings.ContainsAny(s, "<>\"|?*"):
-		v.add("build_dir", "build_dir %s contains characters that are not allowed in a folder name (< > \" | ? *)", show(s))
-	case len(s) > maxBuildDir:
-		v.add("build_dir", "build_dir is %d characters long; the limit is %d", len(s), maxBuildDir)
-	default:
-		bad := path.Clean(s) != s || s == "."
-		for _, seg := range strings.Split(s, "/") {
-			if seg == ".." || strings.HasSuffix(seg, ".") || strings.HasSuffix(seg, " ") {
-				bad = true
-			}
+		msg := fmt.Sprintf("build_dir %s uses backslashes; write it with forward slashes", show(s))
+		if alt := strings.ReplaceAll(s, `\`, "/"); buildDirIssue(alt) == "" {
+			msg += fmt.Sprintf(", like %s", show(alt))
+		} else {
+			msg += ", as a folder inside the project like \"dist\" or \"web/dist\""
 		}
-		if bad {
-			v.add("build_dir", "build_dir %s must stay inside the project and be written plainly: no .., ./, //, trailing / or trailing dots; like \"dist\" or \"web/dist\"", show(s))
+		return msg
+	case strings.HasPrefix(s, "/") || strings.Contains(s, ":"):
+		return fmt.Sprintf("build_dir %s must be a folder inside the project, written relative to it, like \"dist\" (no leading /, no drive letter)", show(s))
+	case strings.ContainsAny(s, "<>\"|?*"):
+		return fmt.Sprintf("build_dir %s contains characters that are not allowed in a folder name (< > \" | ? *)", show(s))
+	case len(s) > maxBuildDir:
+		return fmt.Sprintf("build_dir is %d characters long; the limit is %d", len(s), maxBuildDir)
+	}
+	bad := path.Clean(s) != s || s == "."
+	for _, seg := range strings.Split(s, "/") {
+		if seg == ".." || strings.HasSuffix(seg, ".") || strings.HasSuffix(seg, " ") {
+			bad = true
+		}
+		if windowsDevice(seg) {
+			return fmt.Sprintf("build_dir %s uses %s, a reserved device name on Windows; pick another folder name", show(s), show(seg))
 		}
 	}
+	if bad {
+		return fmt.Sprintf("build_dir %s must stay inside the project and be written plainly: no .., ./, //, trailing / or trailing dots; like \"dist\" or \"web/dist\"", show(s))
+	}
+	return ""
+}
+
+// windowsDevice reports whether a path segment is a reserved Windows
+// device name (CON, NUL, COM1 ..., with or without an extension).
+func windowsDevice(seg string) bool {
+	base := seg
+	if i := strings.IndexByte(base, '.'); i >= 0 {
+		base = base[:i]
+	}
+	base = strings.ToUpper(strings.TrimRight(base, " "))
+	switch base {
+	case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$":
+		return true
+	}
+	r := []rune(base)
+	if len(r) == 4 && (string(r[:3]) == "COM" || string(r[:3]) == "LPT") {
+		return (r[3] >= '0' && r[3] <= '9') || r[3] == '\u00b9' || r[3] == '\u00b2' || r[3] == '\u00b3'
+	}
+	return false
 }
 
 func (v *validator) database(db *Database) {
@@ -814,6 +916,8 @@ func (v *validator) workers(ws []Worker) {
 			switch {
 			case strings.TrimSpace(w.Name) == "":
 				v.add(base+".name", "worker %d needs a name", i+1)
+			case w.Name != strings.TrimSpace(w.Name):
+				v.add(base+".name", "%s has spaces at the start or end; Mullion trims them, so remove them", nameLabel)
 			case utf8.RuneCountInString(w.Name) > maxNameLen:
 				v.add(base+".name", "%s is %d characters long; the limit is %d", nameLabel, utf8.RuneCountInString(w.Name), maxNameLen)
 			default:
@@ -824,7 +928,7 @@ func (v *validator) workers(ws []Worker) {
 				names[key] = i + 1
 			}
 		}
-		v.command(base+".command", fmt.Sprintf("worker %d command", i+1), w.Command)
+		v.command(base+".command", fmt.Sprintf("worker %d command", i+1), w.Command, true)
 	}
 }
 
@@ -834,13 +938,15 @@ func (v *validator) setup(cs []string) {
 		return
 	}
 	for i, c := range cs {
-		v.command(fmt.Sprintf("setup[%d]", i), fmt.Sprintf("setup command %d", i+1), c)
+		v.command(fmt.Sprintf("setup[%d]", i), fmt.Sprintf("setup command %d", i+1), c, false)
 	}
 }
 
 // command checks a line of shell: one line of plain text, which a person
 // can read in full in the plan before approving it.
-func (v *validator) command(path, label, c string) {
+// With trimmed set the command must not start or end with a space, since
+// Mullion trims a worker's command and the file should say what is stored.
+func (v *validator) command(path, label, c string, trimmed bool) {
 	if msg := badText(c, true); msg != "" {
 		v.add(path, "%s %s", label, msg)
 		return
@@ -848,75 +954,9 @@ func (v *validator) command(path, label, c string) {
 	switch {
 	case strings.TrimSpace(c) == "":
 		v.add(path, "%s is empty", label)
+	case trimmed && c != strings.TrimSpace(c):
+		v.add(path, "%s has spaces at the start or end; Mullion trims them, so remove them", label)
 	case len(c) > MaxCommand:
 		v.add(path, "%s is %d bytes long; the limit is %d", label, len(c), MaxCommand)
 	}
-}
-
-// badText describes the first character of s that must not appear in the
-// file, or returns "" when s is clean. Control characters (ESC, CR, tab, NUL,
-// DEL, C1), invisible and bidirectional format characters, and line and
-// paragraph separators could hide part of a command in a terminal.
-func badText(s string, command bool) string {
-	for i, r := range s {
-		switch {
-		case r == utf8.RuneError:
-			if _, size := utf8.DecodeRuneInString(s[i:]); size == 1 {
-				return "is not valid UTF-8"
-			}
-		case r == '\n' && command:
-			return fmt.Sprintf("must be one line (it has a line break at position %d); write each command as its own list entry", pos(s, i))
-		case unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp):
-			return fmt.Sprintf("contains the control character %s at position %d; control characters can hide text in a terminal", runeName(r), pos(s, i))
-		}
-	}
-	return ""
-}
-
-func pos(s string, byteIdx int) int { return utf8.RuneCountInString(s[:byteIdx]) + 1 }
-
-var runeNames = map[rune]string{
-	0x00: "NUL", 0x07: "bell", 0x08: "backspace", 0x09: "tab", 0x0A: "line feed", 0x0D: "carriage return", 0x1B: "escape",
-	0x7F: "delete", 0x85: "next line", 0x200B: "zero-width space", 0x200E: "left-to-right mark", 0x200F: "right-to-left mark",
-	0x2028: "line separator", 0x2029: "paragraph separator",
-	0x202A: "left-to-right embedding", 0x202B: "right-to-left embedding", 0x202C: "pop directional formatting",
-	0x202D: "left-to-right override", 0x202E: "right-to-left override",
-	0x2066: "left-to-right isolate", 0x2067: "right-to-left isolate", 0x2068: "first strong isolate", 0x2069: "pop directional isolate",
-	0xFEFF: "byte order mark",
-}
-
-func runeName(r rune) string {
-	if n, ok := runeNames[r]; ok {
-		return fmt.Sprintf("U+%04X (%s)", r, n)
-	}
-	return fmt.Sprintf("U+%04X", r)
-}
-
-func orList(a []string) string {
-	if len(a) == 1 {
-		return a[0]
-	}
-	return strings.Join(a[:len(a)-1], ", ") + " or " + a[len(a)-1]
-}
-
-// show quotes text taken from the file for a message: escaped, so it
-// cannot carry control characters, and cut short.
-func show(s string) string {
-	const max = 60
-	if utf8.RuneCountInString(s) > max {
-		r := []rune(s)
-		s = string(r[:max]) + "..."
-	}
-	return strconv.Quote(s)
-}
-
-// clean makes a library message safe to print: anything that is not
-// plain printable text becomes "?".
-func clean(s string) string {
-	return strings.Map(func(r rune) rune {
-		if r == utf8.RuneError || unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
-			return '?'
-		}
-		return r
-	}, s)
 }

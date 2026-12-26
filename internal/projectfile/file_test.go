@@ -104,7 +104,7 @@ func TestFindSymlinks(t *testing.T) {
 	if err == nil {
 		t.Fatal("dangling hostile link accepted")
 	}
-	assertPrintable(t, err.Error())
+	assertPrintable(t, err.Error(), false)
 	os.Remove(link)
 	if err := os.Symlink(filepath.Join(outside, "evil\x1b[2J\u202e.yml"), link); err != nil {
 		t.Fatal(err)
@@ -114,7 +114,7 @@ func TestFindSymlinks(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "outside") {
 		t.Fatalf("hostile link out of the project: %v", err)
 	}
-	assertPrintable(t, err.Error())
+	assertPrintable(t, err.Error(), false)
 }
 
 func TestFindSymlinkedProjectDirIsFine(t *testing.T) {
@@ -171,11 +171,16 @@ func TestLoadSizeLimit(t *testing.T) {
 	expectError(t, err, 0, "256 KB")
 }
 
-func assertPrintable(t *testing.T, s string) {
+// assertPrintable fails when s carries a character the file itself may
+// not contain (a newline is fine when multiline is set).
+func assertPrintable(t *testing.T, s string, multiline bool) {
 	t.Helper()
 	for _, r := range s {
-		if r < ' ' || r == 0x7f || (r >= 0x80 && r <= 0x9f) || (r >= 0x200b && r <= 0x200f) || (r >= 0x2028 && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) || r == 0xfeff {
-			t.Errorf("error text carries %U: %q", r, s)
+		if r == '\n' && multiline {
+			continue
+		}
+		if classify(r) != allowed {
+			t.Errorf("text carries %U: %q", r, s)
 			return
 		}
 	}
