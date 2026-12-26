@@ -5194,7 +5194,7 @@
     if (b) paintProjectFile(b, st);
   }
   function paintProjectFile(b, st) {
-    const running = pfJobShown() && pfJob.running;
+    const running = (pfJobShown() && pfJob.running) || !!st.job;
     const again = '<button class="sm" data-id="mp-pf-check">Check again</button>';
     if (!st.exists) {
       b.innerHTML = `<div class="mp-sub" style="line-height:1.6">No <span class="mono">mullion.yml</span> in this project. It records this site's setup — PHP, server, database, services, workers and setup commands — so a teammate who clones the project gets the same with <span class="mono">mullion up</span>.</div>
@@ -5215,6 +5215,8 @@ ${pfText(st.error)}</div>
     }
     const c = b.querySelector('[data-id="mp-pf-create"]');
     if (c) c.onclick = createProjectFile;
+    // An Apply still running (started before this page was opened).
+    if (st.job && !(pfJobShown() && pfJob.id === st.job)) followPfJob(st.job, cur);
     const k = b.querySelector('[data-id="mp-pf-check"]');
     if (k) k.onclick = loadProjectFile;
   }
@@ -5261,22 +5263,27 @@ ${pfText(st.error)}</div>
         if (!plan.steps.length && !plan.commands.length) { say('Nothing to do any more — in sync'); loadProjectFile(); return; }
         continue;
       }
-      const g = gen;
-      const j = pfJob = { site, gen: g, id: r.job, running: true, st: { log: '' }, error: '' };
-      const btn = els.panel && els.panel.querySelector('[data-id="mp-pf-apply"]');
-      if (btn) btn.disabled = true;
-      paintPfJobBox();
-      const st = await follow(r.job, s => { j.st = s; if (!s.done) paintPfJob(); });
-      j.running = false;
-      j.st = st || j.st;
-      j.error = (st && st.error) || '';
-      if (!live(g)) return;
-      say(j.error ? 'Applying mullion.yml stopped: ' + j.error : 'mullion.yml applied');
-      refreshPanel();
-      paintPfJob();
-      if (!destroyed && site === cur) { reloadInfo(); loadProjectFile(); }
+      await followPfJob(r.job, site);
       return;
     }
+  }
+  // followPfJob shows a running Apply's output until it is done (also one
+  // a reopened page finds still running).
+  async function followPfJob(id, site) {
+    const g = gen;
+    const j = pfJob = { site, gen: g, id, running: true, st: { log: '' }, error: '' };
+    const btn = els.panel && els.panel.querySelector('[data-id="mp-pf-apply"]');
+    if (btn) btn.disabled = true;
+    paintPfJobBox();
+    const st = await follow(id, s => { j.st = s; if (!s.done) paintPfJob(); });
+    j.running = false;
+    j.st = st || j.st;
+    j.error = (st && st.error) || '';
+    if (!live(g)) return;
+    say(j.error ? 'Applying mullion.yml stopped: ' + j.error : 'mullion.yml applied');
+    refreshPanel();
+    paintPfJob();
+    if (!destroyed && site === cur) { reloadInfo(); loadProjectFile(); }
   }
   function pfJobHTML() {
     return `<div class="mp-octjob" style="margin-top:12px"><div class="mp-octjob-h"><b data-id="mp-pf-job-title"></b><span data-id="mp-pf-job-badge"></span>

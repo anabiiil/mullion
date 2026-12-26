@@ -829,6 +829,27 @@ var projectUpRun = func(ctx context.Context, a *app.App, p *app.UpPlan, out io.W
 	return a.RunUp(ctx, p, out, progress)
 }
 
+// projectFileRuns remembers each site's running Apply job, so a reopened
+// page follows it instead of offering Apply again.
+var projectFileRuns = struct {
+	sync.Mutex
+	m map[string]string
+}{m: map[string]string{}}
+
+// runningApply is the site's Apply job while it runs ("" otherwise).
+func runningApply(site string) string {
+	projectFileRuns.Lock()
+	id := projectFileRuns.m[site]
+	projectFileRuns.Unlock()
+	if id == "" {
+		return ""
+	}
+	if st, ok := jobs.get(id); !ok || st.Done {
+		return ""
+	}
+	return id
+}
+
 // registerProjectFile adds the Settings tab's "Project file" card
 // endpoints. Nothing in the file runs here except through apply, which
 // runs only the plan whose hash the user saw.
@@ -853,6 +874,9 @@ func registerProjectFile(api apiRegistrar) {
 			return map[string]any{"exists": false}, nil
 		}
 		out := map[string]any{"exists": true, "file": filepath.Base(path)}
+		if id := runningApply(s.Name); id != "" {
+			out["job"] = id
+		}
 		if err != nil {
 			out["error"] = err.Error()
 			return out, nil
@@ -963,6 +987,9 @@ func registerProjectFile(api apiRegistrar) {
 			setStatus("Applying " + p.File + "…")
 			return nil, projectUpRun(ctx, a, p, outputWriter(appendLog), setStatus)
 		})
+		projectFileRuns.Lock()
+		projectFileRuns.m[s.Name] = id
+		projectFileRuns.Unlock()
 		return map[string]any{"job": id}, nil
 	})
 }

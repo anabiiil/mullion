@@ -227,3 +227,40 @@ func TestProjectFileApplyRefusesDuringAnInstall(t *testing.T) {
 	}
 	releasePackageOp("shop")
 }
+
+// A reopened page finds the Apply that is still running for the site.
+func TestProjectFileStatusNamesTheRunningApply(t *testing.T) {
+	dir, srv, _ := projectFileSandbox(t)
+	release := make(chan struct{})
+	projectUpRun = func(ctx context.Context, a *app.App, p *app.UpPlan, out io.Writer, progress func(string)) error {
+		<-release
+		return nil
+	}
+	if err := os.WriteFile(filepath.Join(dir, "mullion.yml"), []byte("version: 1\nsetup:\n  - echo hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var plan app.UpPlan
+	postJSON(t, srv, "/api/project/file/plan", map[string]string{"site": "shop"}, &plan)
+	var res struct{ Job string }
+	postJSON(t, srv, "/api/project/file/apply", map[string]string{"site": "shop", "hash": plan.Hash}, &res)
+	var st struct {
+		Job string `json:"job"`
+	}
+	postJSON(t, srv, "/api/project/file/status", map[string]string{"site": "shop"}, &st)
+	if res.Job == "" || st.Job != res.Job {
+		t.Errorf("status job = %q, apply job = %q", st.Job, res.Job)
+	}
+	close(release)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if s, ok := jobs.get(res.Job); ok && s.Done {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	st.Job = ""
+	postJSON(t, srv, "/api/project/file/status", map[string]string{"site": "shop"}, &st)
+	if st.Job != "" {
+		t.Errorf("a finished job is still named: %q", st.Job)
+	}
+}
