@@ -242,3 +242,22 @@ func ProcessName(pid int) string {
 	}
 	return filepath.Base(strings.TrimSpace(string(out)))
 }
+
+// ProcessStart is when a running process started (to the second), so a
+// recorded pid can be told from a later process that reuses it.
+func ProcessStart(pid int) (time.Time, bool) {
+	if pid <= 0 {
+		return time.Time{}, false
+	}
+	cmd := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "lstart=")
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	out, err := cmd.Output()
+	if err != nil {
+		return time.Time{}, false
+	}
+	t, err := time.ParseInLocation("Mon Jan 2 15:04:05 2006", strings.Join(strings.Fields(string(out)), " "), time.Local)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t, true
+}

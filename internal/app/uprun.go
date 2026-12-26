@@ -68,14 +68,47 @@ func sameExe(a, b string) bool {
 	return x == y
 }
 
-// readUpRecord returns the site's record when it is live.
+// readUpRecord returns the site's record when it is live: its process
+// runs the same program and started when the record says (2 s of slack),
+// and a record of this very process is owned by one of its Apps.
 func readUpRecord(paths pmdir.Paths, site string) (upRecord, bool) {
 	var r upRecord
 	data, err := os.ReadFile(upRecordPath(paths, site))
 	if err != nil || json.Unmarshal(data, &r) != nil || r.PID <= 0 {
 		return r, false
 	}
-	return r, sameExe(sysproc.ProcessName(r.PID), r.Exe)
+	if !sameExe(sysproc.ProcessName(r.PID), r.Exe) {
+		return r, false
+	}
+	if start, ok := sysproc.ProcessStart(r.PID); ok && r.Started != 0 {
+		if d := start.Unix() - r.Started; d > 2 || d < -2 {
+			return r, false // the pid was reused since
+		}
+	}
+	if r.PID == os.Getpid() && !ownedByAny(site) {
+		return r, false // left behind by this process (a failed delete)
+	}
+	return r, true
+}
+
+func ownedByAny(site string) bool {
+	upOwned.Lock()
+	defer upOwned.Unlock()
+	for _, m := range upOwned.m {
+		if m[strings.ToLower(site)] {
+			return true
+		}
+	}
+	return false
+}
+
+// processStarted is this process's start time as the OS reports it (the
+// time now when it can't say).
+func processStarted() int64 {
+	if t, ok := sysproc.ProcessStart(os.Getpid()); ok {
+		return t.Unix()
+	}
+	return time.Now().Unix()
 }
 
 // UpRunning reports whether `mullion up` is running for the site now (in
@@ -116,23 +149,41 @@ func UpBusy(paths pmdir.Paths) string {
 	return ""
 }
 
-// errUpBusy is the refusal of a change that would disturb a running up.
-func errUpBusy(site, what string) error {
-	return fmt.Errorf("mullion up is setting up %s right now — %s after it has finished", site, what)
+// errUpBusy is the refusal of a change that would disturb a running up:
+// it names the process and the record (deleting it is the way out when
+// the process is not mullion up after all).
+func errUpBusy(paths pmdir.Paths, site, what string) error {
+	r, _ := readUpRecord(paths, site)
+	return fmt.Errorf("mullion up is setting up %s right now (process %d, %s) — %s after it has finished",
+		site, r.PID, upRecordPath(paths, site), what)
 }
 
-// beginUp writes the site's record for this App (refusing when another
-// live up holds it).
+// beginUp creates the site's record for this App, exclusively: a void
+// record is removed first, a live one refuses.
 func (a *App) beginUp(site string) error {
-	if r, live := readUpRecord(a.Paths, site); live && !(r.PID == os.Getpid() && a.ownsUp(site)) {
-		return fmt.Errorf("mullion up is already running for %s (process %d)", site, r.PID)
-	}
-	data, _ := json.Marshal(upRecord{PID: os.Getpid(), Exe: selfExe(), Started: time.Now().Unix()})
+	path := upRecordPath(a.Paths, site)
 	if err := os.MkdirAll(a.Paths.PidsDir(), 0o755); err != nil {
 		return err
 	}
-	if err := os.WriteFile(upRecordPath(a.Paths, site), data, 0o644); err != nil {
+	if _, live := readUpRecord(a.Paths, site); !live {
+		removeRetry(path)
+	}
+	data, _ := json.Marshal(upRecord{PID: os.Getpid(), Exe: selfExe(), Started: processStarted()})
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			r, _ := readUpRecord(a.Paths, site)
+			return fmt.Errorf("mullion up is already running for %s (process %d, %s)", site, r.PID, path)
+		}
 		return err
+	}
+	_, werr := f.Write(data)
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		os.Remove(path)
+		return werr
 	}
 	upOwned.Lock()
 	if upOwned.m[a] == nil {
@@ -143,15 +194,22 @@ func (a *App) beginUp(site string) error {
 	return nil
 }
 
-func (a *App) ownsUp(site string) bool {
-	upOwned.Lock()
-	defer upOwned.Unlock()
-	return upOwned.m[a][strings.ToLower(site)]
+// removeRetry deletes a file, retrying briefly: on Windows a delete fails
+// while another process (the agent) has it open for reading.
+func removeRetry(path string) error {
+	var err error
+	for i := 0; i < 40; i++ {
+		if err = os.Remove(path); err == nil || errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		time.Sleep(time.Duration(5+i) * time.Millisecond)
+	}
+	return err
 }
 
 // endUp removes the site's record.
 func (a *App) endUp(site string) {
-	if err := os.Remove(upRecordPath(a.Paths, site)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := removeRetry(upRecordPath(a.Paths, site)); err != nil {
 		fmt.Println("note: could not remove", upRecordPath(a.Paths, site)+":", err)
 	}
 	upOwned.Lock()
@@ -166,7 +224,7 @@ func (a *App) endUp(site string) {
 // `mullion up` sets it up.
 func (a *App) CheckNotSettingUp(site, what string) error {
 	if a.UpRunning(site) {
-		return errUpBusy(site, what)
+		return errUpBusy(a.Paths, site, what)
 	}
 	return nil
 }

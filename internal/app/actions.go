@@ -39,7 +39,7 @@ import (
 // stopped first so the files can always be removed cleanly.
 func (a *App) UninstallPhp(version string) error {
 	if site := UpBusy(a.Paths); site != "" {
-		return errUpBusy(site, "uninstall PHP")
+		return errUpBusy(a.Paths, site, "uninstall PHP")
 	}
 	sel, err := phpver.ParseSelector(version)
 	if err != nil {
@@ -72,7 +72,7 @@ func (a *App) UninstallPhp(version string) error {
 // `mullion node uninstall`'s checks).
 func (a *App) UninstallNode(version string) error {
 	if site := UpBusy(a.Paths); site != "" {
-		return errUpBusy(site, "uninstall Node")
+		return errUpBusy(a.Paths, site, "uninstall Node")
 	}
 	full, err := nodever.FindInstalled(a.Paths, version)
 	if err != nil {

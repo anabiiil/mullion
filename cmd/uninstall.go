@@ -137,7 +137,7 @@ func doUninstall(a *app.App, wantBackup bool) error {
 			// gets backed up. (PostgreSQL/MongoDB have no equivalent: a
 			// foreign server on 5432/27017 would already have kept
 			// Mullion's own engine from starting at all.)
-			if engine == "mysql" && mysql.Running() && len(processesUnder(a.Paths.Home, pmdir.ExeName("mysqld"))) == 0 {
+			if engine == "mysql" && mysql.Running() && !app.MullionMySQLRunning(a.Paths) {
 				if !reclaimMysqlPort(a, false) {
 					return fmt.Errorf("another MySQL server is on port %d — stop it and re-run, or pass --no-backup", mysql.Port)
 				}
@@ -174,7 +174,7 @@ func doUninstall(a *app.App, wantBackup bool) error {
 	// sweep below wouldn't find it; its cloudflared goes with it.
 	a.StopAllShares()
 	agent.Stop(a.Paths)
-	if v := a.State.Config.MySQL; v != "" && len(processesUnder(a.Paths.Home, pmdir.ExeName("mysqld"))) > 0 {
+	if v := a.State.Config.MySQL; v != "" && app.MullionMySQLRunning(a.Paths) {
 		_ = mysql.Stop(a.Paths, v)
 	}
 	if v := a.State.Config.Postgres; v != "" {

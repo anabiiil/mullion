@@ -85,6 +85,7 @@ compare the deployed state against the current dev version.`,
 		}
 
 		site := config.Site{Name: name, Path: dir, Kind: kind, BuildDir: buildDir, Secure: linkSecure}
+		app.PrepareLinkedSite(&site) // a Node site with mullion.yml waits for `mullion up`
 		if kind == "node" {
 			site.DevPort = devserver.AssignPort(a.State.Sites)
 			if err := ensureAnyNode(cmd, a); err != nil {

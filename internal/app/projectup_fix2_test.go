@@ -318,7 +318,8 @@ func TestUpForeignMySQLAlways(t *testing.T) {
 	upEngines["mysql"].foreign = func(a *App) string { return foreign }
 	dir := filepath.Join(t.TempDir(), "app")
 	writeFiles(t, dir, map[string]string{"index.php": "", "mullion.yml": "version: 1\ndatabase:\n  engine: mysql\n"})
-	if _, err := b.a.PlanUp(dir, UpOptions{}); err == nil || !strings.Contains(err.Error(), "Homebrew") {
+	if _, err := b.a.PlanUp(dir, UpOptions{}); err == nil || !strings.Contains(err.Error(), "Homebrew") ||
+		!strings.Contains(err.Error(), "`mullion mysql install`, then `mullion mysql start`") {
 		t.Errorf("not installed: %v", err)
 	}
 	// Free at plan time, taken before the create.

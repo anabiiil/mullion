@@ -85,6 +85,26 @@ func startCancellable(fn func(ctx context.Context, setStatus func(string), appen
 	return id
 }
 
+// cancelProjectRuns stops every running command job (a setup command of
+// mullion up, a package install…) when the panel shuts down, and waits
+// up to timeout for them to end: their commands run in their own process
+// group and would otherwise go on alone.
+func cancelProjectRuns(timeout time.Duration) {
+	projectRuns.Lock()
+	for _, cancel := range projectRuns.m {
+		cancel()
+	}
+	projectRuns.Unlock()
+	for deadline := time.Now().Add(timeout); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		projectRuns.Lock()
+		n := len(projectRuns.m)
+		projectRuns.Unlock()
+		if n == 0 {
+			return
+		}
+	}
+}
+
 // packageOps allows one Composer/npm operation per site at a time: two
 // installs racing on the same vendor/ or node_modules/ would corrupt it.
 var packageOps = struct {

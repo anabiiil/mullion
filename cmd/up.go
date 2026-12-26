@@ -105,8 +105,32 @@ func runUp(ctx context.Context, out io.Writer) error {
 	// so the terminal's signal doesn't reach it), and waits for it to end.
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
-	if err := upRun(ctx, a, plan, out); err != nil {
-		return err
+	for {
+		err := upRun(ctx, a, plan, out)
+		var changed *app.PlanChangedError
+		if !errors.As(err, &changed) {
+			if err != nil {
+				return err
+			}
+			break
+		}
+		// Something changed between the question and the start: the new
+		// plan is shown and asked for again.
+		plan = changed.Plan
+		if plan.Empty() {
+			printUpNotes(out, plan)
+			fmt.Fprintf(out, "Nothing to do any more — %s matches %s.\n", plan.Site, plan.File)
+			return nil
+		}
+		fmt.Fprintln(out, "The plan changed since it was shown (the file or this machine changed). The new plan:")
+		printUpPlan(out, plan)
+		if upYes || !upInteractive() {
+			return errors.New("the plan changed since it was approved — run `mullion up` again to review it")
+		}
+		if !upAsk("Apply this plan?", false) {
+			fmt.Fprintln(out, "Nothing more was changed.")
+			return nil
+		}
 	}
 	fmt.Fprintln(out, term.Green("✓ "+plan.Site+" is set up as "+plan.File+" says."))
 	return nil

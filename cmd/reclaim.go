@@ -11,7 +11,6 @@ import (
 	"pm/internal/app"
 	"pm/internal/console"
 	"pm/internal/mysql"
-	"pm/internal/pmdir"
 )
 
 // reclaimMysqlPort makes sure port 3306 is free or held by Mullion's
@@ -24,8 +23,8 @@ func reclaimMysqlPort(a *app.App, explicitConsent bool) bool {
 	if !mysql.Running() {
 		return true
 	}
-	if len(processesUnder(a.Paths.Home, pmdir.ExeName("mysqld"))) > 0 {
-		return true // it's ours
+	if app.MullionMySQLRunning(a.Paths) {
+		return true // it's ours (mysqld or mariadbd)
 	}
 	pid, name := portOwner(mysql.Port)
 	fmt.Printf("\nAnother MySQL server (%s, PID %d) is holding port %d — it is NOT Mullion's.\n", name, pid, mysql.Port)
