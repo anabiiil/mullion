@@ -223,8 +223,8 @@ func (a *App) SetDefaultServer(server string) error {
 }
 
 // ApplyDefaultServer puts a site the user has just linked on the default
-// server. It only does something when that is FrankenPHP and the site is
-// PHP. Linking must not fail over it: when FrankenPHP cannot be set up
+// server. It only does something when that is FrankenPHP, the site is
+// PHP and its mullion.yml (if any) names no server. Linking must not fail over it: when FrankenPHP cannot be set up
 // (no build for the site's PHP, offline, an Intel Mac) the site stays on
 // php-fpm and the note says why; it is "" when nothing needs saying.
 //
@@ -240,6 +240,11 @@ func (a *App) ApplyDefaultServer(ctx context.Context, name string, progress func
 	}
 	site := a.State.FindSite(name)
 	if site == nil || !site.IsPHP() || site.OnFranken() {
+		return ""
+	}
+	// The project's mullion.yml decides its server (`mullion up` applies
+	// it after the setup commands).
+	if ProjectFileServer(site.Path) != "" {
 		return ""
 	}
 	kept := func(err error) string { return "kept on PHP-FPM: " + err.Error() }

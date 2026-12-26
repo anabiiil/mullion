@@ -80,6 +80,7 @@ compare the deployed state against the current dev version.`,
 				return err
 			}
 			fmt.Printf("%s is already linked — refreshed its domain and server config.\n", a.State.Host(*existing))
+			projectFileHint(dir)
 			return nil
 		}
 
@@ -118,8 +119,17 @@ compare the deployed state against the current dev version.`,
 		if note != "" {
 			fmt.Println("Note: " + note)
 		}
+		projectFileHint(dir)
 		return nil
 	},
+}
+
+// projectFileHint points at `mullion up` when the folder has a
+// mullion.yml: linking never applies it.
+func projectFileHint(dir string) {
+	if app.HasProjectFile(dir) {
+		fmt.Println("This project has a mullion.yml (nothing in it has run): review and apply it with `mullion up`.")
+	}
 }
 
 // ensureAnyNode makes sure at least one Node version exists before a

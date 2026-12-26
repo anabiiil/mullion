@@ -369,6 +369,23 @@ func FindProjectDir(dir string) (string, error) {
 	}
 }
 
+// ProjectFileServer is the server the folder's mullion.yml names ("" when
+// it names none, or there is no valid file). Reading it runs nothing.
+func ProjectFileServer(dir string) string {
+	f, _, err := projectfile.Load(dir)
+	if err != nil {
+		return ""
+	}
+	return f.Server
+}
+
+// HasProjectFile reports whether the folder has a mullion.yml (valid or
+// not), for the link's offer to apply it.
+func HasProjectFile(dir string) bool {
+	_, err := projectfile.Find(dir)
+	return !errors.Is(err, projectfile.ErrNotFound)
+}
+
 // upSiteFor is the site linked to dir, if any: by path, preferring the
 // one named want, then one of the file's kind, then any but a --build
 // twin (which shares the folder).

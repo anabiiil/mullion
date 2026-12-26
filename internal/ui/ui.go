@@ -87,6 +87,9 @@ type linkResult struct {
 	Name string `json:"name"`
 	Job  string `json:"job"`
 	Note string `json:"note,omitempty"`
+	// ProjectFile says the folder has a mullion.yml: the page offers to
+	// review and apply it (it is never applied on link).
+	ProjectFile bool `json:"projectFile,omitempty"`
 }
 
 // applySite converges the machine after a state change. A variable so
@@ -654,7 +657,7 @@ func newMux(token string) *http.ServeMux {
 				scheme = "https://"
 			}
 			url := scheme + a.State.Host(*existing)
-			res := linkResult{URL: url, Name: existing.Name}
+			res := linkResult{URL: url, Name: existing.Name, ProjectFile: app.HasProjectFile(path)}
 			res.Job = startApplyJob(a, res, false) // an existing site keeps its server
 			return res, nil
 		}
@@ -679,7 +682,7 @@ func newMux(token string) *http.ServeMux {
 			return nil, err
 		}
 		url := "http://" + name + "." + a.State.Config.TLD
-		res := linkResult{URL: url, Name: name}
+		res := linkResult{URL: url, Name: name, ProjectFile: app.HasProjectFile(path)}
 		res.Job = startApplyJob(a, res, true)
 		return res, nil
 	})

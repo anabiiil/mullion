@@ -5,6 +5,7 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -22,6 +23,7 @@ import (
 	"pm/internal/nodever"
 	"pm/internal/phpver"
 	"pm/internal/pkgsearch"
+	"pm/internal/projectfile"
 	"pm/internal/watch"
 )
 
@@ -230,6 +232,7 @@ func nonNil(s []string) []string {
 // registerProject adds the project page's endpoints.
 func registerProject(api apiRegistrar) {
 	registerProjectGit(api)
+	registerProjectFile(api)
 
 	type siteReq struct {
 		Site string `json:"site"`
@@ -816,4 +819,152 @@ func registerProjectGit(api apiRegistrar) {
 		setStatus("Rebasing onto " + in.Onto + "…")
 		return gitJobResult(a.GitRebase(ctx, in.Site, in.Onto, appendLog))
 	})
+}
+
+// ── the project file (mullion.yml) ──────────────────────────────────
+
+// The project file's slow step, a variable so tests and a manual check
+// of the panel never apply anything to the machine.
+var projectUpRun = func(ctx context.Context, a *app.App, p *app.UpPlan, out io.Writer, progress func(string)) error {
+	return a.RunUp(ctx, p, out, progress)
+}
+
+// registerProjectFile adds the Settings tab's "Project file" card
+// endpoints. Nothing in the file runs here except through apply, which
+// runs only the plan whose hash the user saw.
+func registerProjectFile(api apiRegistrar) {
+	type siteReq struct {
+		Site string `json:"site"`
+	}
+	planFor := func(a *app.App, s *config.Site) (*app.UpPlan, error) {
+		return a.PlanUp(s.Path, app.UpOptions{})
+	}
+	api("/api/project/file/status", func(a *app.App, r *http.Request) (any, error) {
+		var in siteReq
+		if err := decodeBody(r, &in); err != nil {
+			return nil, err
+		}
+		s, err := projectSite(a, in.Site)
+		if err != nil {
+			return nil, err
+		}
+		path, err := projectfile.Find(s.Path)
+		if errors.Is(err, projectfile.ErrNotFound) {
+			return map[string]any{"exists": false}, nil
+		}
+		out := map[string]any{"exists": true, "file": filepath.Base(path)}
+		if err != nil {
+			out["error"] = err.Error()
+			return out, nil
+		}
+		p, err := planFor(a, s)
+		if err != nil {
+			out["error"] = err.Error()
+			var pe *projectfile.ParseError
+			if errors.As(err, &pe) && len(pe.Problems) > 0 {
+				out["line"] = pe.Problems[0].Line
+			}
+			return out, nil
+		}
+		out["plan"] = p
+		out["inSync"] = p.Empty()
+		return out, nil
+	})
+	api("/api/project/file/plan", func(a *app.App, r *http.Request) (any, error) {
+		var in siteReq
+		if err := decodeBody(r, &in); err != nil {
+			return nil, err
+		}
+		s, err := projectSite(a, in.Site)
+		if err != nil {
+			return nil, err
+		}
+		return planFor(a, s)
+	})
+	api("/api/project/file/preview", func(a *app.App, r *http.Request) (any, error) {
+		var in siteReq
+		if err := decodeBody(r, &in); err != nil {
+			return nil, err
+		}
+		if _, err := projectSite(a, in.Site); err != nil {
+			return nil, err
+		}
+		f, notes, secrets, err := a.ExportProjectFileWith(in.Site, app.ExportOptions{})
+		if err != nil {
+			return nil, err
+		}
+		data, err := f.Marshal()
+		if err != nil {
+			return nil, err
+		}
+		if notes == nil {
+			notes = []string{}
+		}
+		if secrets == nil {
+			secrets = []string{}
+		}
+		return map[string]any{"text": string(data), "notes": notes, "secrets": secrets}, nil
+	})
+	api("/api/project/file/create", func(a *app.App, r *http.Request) (any, error) {
+		var in struct {
+			Site        string `json:"site"`
+			KeepSecrets bool   `json:"keepSecrets"`
+		}
+		if err := decodeBody(r, &in); err != nil {
+			return nil, err
+		}
+		if _, err := projectSite(a, in.Site); err != nil {
+			return nil, err
+		}
+		path, data, notes, err := a.InitProjectFile(in.Site, app.ExportOptions{KeepSecrets: in.KeepSecrets}, false)
+		if err != nil {
+			return nil, err
+		}
+		if notes == nil {
+			notes = []string{}
+		}
+		return map[string]any{"path": path, "text": string(data), "notes": notes}, nil
+	})
+	api("/api/project/file/apply", func(a *app.App, r *http.Request) (any, error) {
+		var in struct {
+			Site string `json:"site"`
+			Hash string `json:"hash"`
+		}
+		if err := decodeBody(r, &in); err != nil {
+			return nil, err
+		}
+		s, err := projectSite(a, in.Site)
+		if err != nil {
+			return nil, err
+		}
+		// What was approved is what runs: the plan is made again here,
+		// and one that differs from what the user saw is shown instead.
+		p, err := planFor(a, s)
+		if err != nil {
+			return nil, err
+		}
+		if in.Hash == "" || p.Hash != in.Hash {
+			return map[string]any{"changed": true, "plan": p}, nil
+		}
+		// The setup commands run Composer and npm in the project, like
+		// the Packages tab: one at a time per site.
+		if !claimPackageOp(in.Site) {
+			return nil, fmt.Errorf("a package operation is still running for %s — wait for it to finish", in.Site)
+		}
+		id := startCancellable(func(ctx context.Context, setStatus func(string), appendLog func([]byte)) (any, error) {
+			defer releasePackageOp(in.Site)
+			setStatus("Applying " + p.File + "…")
+			return nil, projectUpRun(ctx, a, p, outputWriter(appendLog), setStatus)
+		})
+		return map[string]any{"job": id}, nil
+	})
+}
+
+// outputWriter adapts a job's appendLog to an io.Writer (each chunk is
+// copied: the writer's buffer may be reused).
+type outputWriter func([]byte)
+
+func (w outputWriter) Write(p []byte) (int, error) {
+	w(append([]byte(nil), p...))
+	return len(p), nil
 }

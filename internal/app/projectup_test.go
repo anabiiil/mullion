@@ -828,3 +828,30 @@ func TestFindProjectDirWalksUp(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+// A folder whose mullion.yml names a server keeps the server the file
+// asks for: the default server is not applied on link (up applies the
+// file's after its setup commands).
+func TestApplyDefaultServerLeavesAFileWithAServer(t *testing.T) {
+	a, _ := frankenBareApp(t) // any lookup or install fails the test
+	if err := a.SetDefaultServer("frankenphp"); err != nil {
+		t.Fatal(err)
+	}
+	addLaravelSite(t, a, "shop", "")
+	dir := a.State.FindSite("shop").Path
+	writeFiles(t, dir, map[string]string{"mullion.yml": "version: 1\nserver: fpm\n"})
+	if note := a.ApplyDefaultServer(context.Background(), "shop", nil); note != "" {
+		t.Errorf("note = %q", note)
+	}
+	if s := a.State.FindSite("shop"); s.Server != "" {
+		t.Errorf("switched: %+v", s)
+	}
+	if ProjectFileServer(dir) != "fpm" || ProjectFileServer(t.TempDir()) != "" {
+		t.Error("ProjectFileServer")
+	}
+	// An invalid file never fails a link: it is as if there were none.
+	writeFiles(t, dir, map[string]string{"mullion.yml": "version: 1\nserver: apache\n"})
+	if ProjectFileServer(dir) != "" {
+		t.Error("an invalid file names a server")
+	}
+}
