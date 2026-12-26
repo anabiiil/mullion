@@ -1,0 +1,899 @@
+package projectfile
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"path"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"go.yaml.in/yaml/v3"
+
+	"pm/internal/config"
+)
+
+// Problem is one thing wrong with the file. Line is 1-based; 0 means the
+// problem is not tied to a line (the file as a whole, or a File that was
+// built in code).
+type Problem struct {
+	Line int
+	Msg  string
+}
+
+// ParseError lists what is wrong with a project file, each problem with
+// its line, in line order. The messages are written for a developer in a
+// terminal or the panel: what is wrong, where, and what is allowed. Text
+// taken from the file is quoted and escaped, so a message can be printed
+// as is.
+type ParseError struct {
+	File     string // "mullion.yml" unless Load found mullion.yaml
+	Problems []Problem
+	newer    bool
+}
+
+func (e *ParseError) name() string {
+	if e.File == "" {
+		return "mullion.yml"
+	}
+	return e.File
+}
+
+func (e *ParseError) Error() string {
+	if len(e.Problems) == 1 {
+		return e.name() + e.Problems[0].where() + ": " + e.Problems[0].Msg
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s has %d problems:", e.name(), len(e.Problems))
+	for _, p := range e.Problems {
+		b.WriteString("\n  ")
+		if p.Line > 0 {
+			fmt.Fprintf(&b, "line %d: ", p.Line)
+		}
+		b.WriteString(p.Msg)
+	}
+	return b.String()
+}
+
+func (p Problem) where() string {
+	if p.Line > 0 {
+		return " line " + strconv.Itoa(p.Line)
+	}
+	return ""
+}
+
+// Is makes errors.Is(err, ErrNewerVersion) work.
+func (e *ParseError) Is(target error) bool { return target == ErrNewerVersion && e.newer }
+
+const maxReported = 10
+
+// Parse reads and validates a project file. The result is the file as
+// written: unquoted versions such as 8.10 keep their text, and nothing is
+// guessed or filled in.
+func Parse(data []byte) (*File, error) { return parse(data, "") }
+
+// Validate checks a File built in code with the same rules Parse applies
+// (Parse calls it). The problems have no line numbers.
+func (f *File) Validate() error {
+	vp := validate(f)
+	if len(vp) == 0 {
+		return nil
+	}
+	return newParseError("", vp, nil)
+}
+
+func newParseError(file string, vp []vproblem, lines map[string]int) *ParseError {
+	pe := &ParseError{File: file}
+	for _, p := range vp {
+		pe.Problems = append(pe.Problems, Problem{Line: lineFor(lines, p.path), Msg: p.msg})
+	}
+	pe.finish()
+	return pe
+}
+
+// finish orders the problems by line and caps the list.
+func (e *ParseError) finish() {
+	sort.SliceStable(e.Problems, func(i, j int) bool { return e.Problems[i].Line < e.Problems[j].Line })
+	if len(e.Problems) > maxReported {
+		more := len(e.Problems) - maxReported
+		e.Problems = append(e.Problems[:maxReported], Problem{Msg: fmt.Sprintf("... and %d more", more)})
+	}
+}
+
+// lineFor finds the line of the most specific known path:
+// "workers[1].command" falls back to "workers[1]" and then "workers".
+func lineFor(lines map[string]int, p string) int {
+	for p != "" {
+		if l, ok := lines[p]; ok {
+			return l
+		}
+		cut := strings.LastIndexAny(p, ".[")
+		if cut < 0 {
+			break
+		}
+		p = p[:cut]
+	}
+	return 0
+}
+
+func parse(data []byte, file string) (f *File, err error) {
+	fail := func(line int, format string, args ...any) (*File, error) {
+		return nil, &ParseError{File: file, Problems: []Problem{{Line: line, Msg: fmt.Sprintf(format, args...)}}}
+	}
+	if len(data) > MaxSize {
+		return fail(0, "the file is larger than %d KB, the limit for a project file", MaxSize/1024)
+	}
+	defer func() { // the YAML library must not be able to crash Mullion
+		if r := recover(); r != nil {
+			f, err = fail(0, "the YAML could not be read")
+		}
+	}()
+
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	var doc yaml.Node
+	if err := dec.Decode(&doc); err != nil {
+		if errors.Is(err, io.EOF) {
+			return fail(0, "the file is empty; it needs at least `version: 1`")
+		}
+		return failYAML(file, err)
+	}
+	var extra yaml.Node
+	switch err := dec.Decode(&extra); {
+	case err == nil:
+		line := extra.Line
+		if len(extra.Content) > 0 {
+			line = extra.Content[0].Line
+		}
+		return fail(line, "only one YAML document is allowed; remove the extra `---` section")
+	case !errors.Is(err, io.EOF):
+		return failYAML(file, err)
+	}
+	if len(doc.Content) == 0 {
+		return fail(0, "the file is empty; it needs at least `version: 1`")
+	}
+
+	d := &decoder{file: file, lines: map[string]int{}}
+	f = d.root(doc.Content[0])
+	if d.newer != nil {
+		return nil, d.newer
+	}
+	if d.bomb != nil {
+		return nil, &ParseError{File: file, Problems: []Problem{*d.bomb}}
+	}
+	if len(d.probs) == 0 {
+		if vp := validate(f); len(vp) > 0 {
+			pe := newParseError(file, vp, d.lines)
+			return nil, pe
+		}
+		return f, nil
+	}
+	pe := &ParseError{File: file, Problems: d.probs}
+	pe.finish()
+	return nil, pe
+}
+
+var yamlLineRE = regexp.MustCompile(`line (\d+)`)
+
+// failYAML turns a syntax error of the YAML library into a problem with
+// its line.
+func failYAML(file string, err error) (*File, error) {
+	msg := strings.TrimPrefix(err.Error(), "yaml: ")
+	line := 0
+	if m := yamlLineRE.FindStringSubmatch(msg); m != nil {
+		line, _ = strconv.Atoi(m[1])
+		msg = strings.TrimSpace(strings.Replace(msg, m[0], "", 1))
+		msg = strings.TrimPrefix(msg, ":")
+		msg = strings.TrimSpace(msg)
+	}
+	return nil, &ParseError{File: file, Problems: []Problem{{Line: line, Msg: "not valid YAML: " + clean(msg)}}}
+}
+
+// ---------------------------------------------------------------------
+// Decoding: YAML nodes -> File, with the position of every value.
+
+const maxVisits = 20000 // nodes looked at, aliases included: bounds alias bombs
+
+type decoder struct {
+	file   string
+	probs  []Problem
+	lines  map[string]int
+	visits int
+	bomb   *Problem // set when the alias budget ran out; reported alone
+	newer  *ParseError
+}
+
+// maxProblems stops collecting once a hostile file has produced plenty.
+const maxProblems = 100
+
+func (d *decoder) add(line int, format string, args ...any) {
+	if len(d.probs) >= maxProblems {
+		return
+	}
+	d.probs = append(d.probs, Problem{Line: line, Msg: fmt.Sprintf(format, args...)})
+}
+
+// resolve follows an alias. Every visit counts against a budget, so a
+// file of nested aliases cannot make the walk explode.
+func (d *decoder) resolve(n *yaml.Node) *yaml.Node {
+	d.visits++
+	if d.visits > maxVisits {
+		return nil
+	}
+	for hops := 0; n != nil && n.Kind == yaml.AliasNode; hops++ {
+		if hops > 8 {
+			d.visits = maxVisits + 1
+			return nil
+		}
+		n = n.Alias
+	}
+	return n
+}
+
+func (d *decoder) tooBig(line int) {
+	if d.bomb == nil {
+		d.bomb = &Problem{Line: line, Msg: "the file uses YAML aliases (or repeats keys) so heavily that reading it would take too much work; write the values out"}
+	}
+}
+
+// coreTags are the only tags a value may carry explicitly.
+var coreTags = map[string]bool{"!!str": true, "!!int": true, "!!float": true, "!!bool": true, "!!null": true, "!!map": true, "!!seq": true}
+
+func (d *decoder) badTag(n *yaml.Node, label string) bool {
+	if n.Style&yaml.TaggedStyle != 0 && !coreTags[n.ShortTag()] {
+		d.add(n.Line, "%s uses the YAML tag %s, which is not allowed; write plain values", label, show(n.Tag))
+		return true
+	}
+	return false
+}
+
+func isNull(n *yaml.Node) bool { return n.Kind == yaml.ScalarNode && n.ShortTag() == "!!null" }
+
+func kindName(n *yaml.Node) string {
+	switch n.Kind {
+	case yaml.MappingNode:
+		return "a mapping"
+	case yaml.SequenceNode:
+		return "a list"
+	}
+	return "text"
+}
+
+// text reads a scalar as written. present is false for an empty or null
+// value (the key counts as not set).
+func (d *decoder) text(n *yaml.Node, label string) (s string, present, ok bool) {
+	line := n.Line
+	n = d.resolve(n)
+	if n == nil {
+		d.tooBig(line)
+		return "", false, false
+	}
+	if d.badTag(n, label) {
+		return "", false, false
+	}
+	if n.Kind != yaml.ScalarNode {
+		d.add(n.Line, "%s must be text, not %s", label, kindName(n))
+		return "", false, false
+	}
+	if isNull(n) {
+		return "", false, true
+	}
+	return n.Value, true, true
+}
+
+var digitsRE = regexp.MustCompile(`^[0-9]+$`)
+
+var uintRE = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})$`)
+
+// integer reads a plain whole number.
+func (d *decoder) integer(n *yaml.Node, label, hint string) (v int, present, ok bool) {
+	line := n.Line
+	n = d.resolve(n)
+	if n == nil {
+		d.tooBig(line)
+		return 0, false, false
+	}
+	if n.Kind == yaml.ScalarNode && isNull(n) {
+		return 0, false, true
+	}
+	if n.Kind != yaml.ScalarNode || n.ShortTag() != "!!int" || !uintRE.MatchString(n.Value) {
+		d.add(n.Line, "%s must be a whole number%s", label, hint)
+		return 0, false, false
+	}
+	v, _ = strconv.Atoi(n.Value)
+	return v, true, true
+}
+
+// boolean reads true or false (not yes/no/on/off).
+func (d *decoder) boolean(n *yaml.Node, label string) (*bool, bool) {
+	line := n.Line
+	n = d.resolve(n)
+	if n == nil {
+		d.tooBig(line)
+		return nil, false
+	}
+	if n.Kind == yaml.ScalarNode && isNull(n) {
+		return nil, true
+	}
+	if n.Kind != yaml.ScalarNode || n.ShortTag() != "!!bool" {
+		d.add(n.Line, "%s must be true or false", label)
+		return nil, false
+	}
+	var b bool
+	if err := n.Decode(&b); err != nil {
+		d.add(n.Line, "%s must be true or false", label)
+		return nil, false
+	}
+	return &b, true
+}
+
+// mapping walks a mapping's pairs, rejecting duplicate, merge and
+// unknown keys. For each known key it calls fn with the key's path and
+// the value node. Null values (key with nothing after it) are skipped.
+func (d *decoder) mapping(n *yaml.Node, path, label string, allowed []string, fn func(key string, v *yaml.Node)) {
+	line := n.Line
+	n = d.resolve(n)
+	if n == nil {
+		d.tooBig(line)
+		return
+	}
+	if d.badTag(n, label) {
+		return
+	}
+	if n.Kind != yaml.MappingNode {
+		d.add(n.Line, "%s must be a mapping of keys (%s), not %s", label, strings.Join(allowed, ", "), kindName(n))
+		return
+	}
+	seen := map[string]int{}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		kn, vn := n.Content[i], n.Content[i+1]
+		if d.visits++; d.visits > maxVisits { // every pair counts, even an unknown key
+			d.tooBig(kn.Line)
+			return
+		}
+		if kn.Kind != yaml.ScalarNode || kn.ShortTag() == "!!merge" || kn.Tag == "!!merge" {
+			if kn.Kind == yaml.ScalarNode {
+				d.add(kn.Line, "YAML merge keys (<<) are not allowed in %s; write the keys out", label)
+			} else {
+				d.add(kn.Line, "a key in %s must be a plain word, not %s", label, kindName(kn))
+			}
+			continue
+		}
+		k := kn.Value
+		if first, dup := seen[k]; dup {
+			d.add(kn.Line, "duplicate key %s (first written on line %d)", show(k), first)
+			continue
+		}
+		seen[k] = kn.Line
+		known := false
+		for _, a := range allowed {
+			if a == k {
+				known = true
+			}
+		}
+		if !known {
+			d.add(kn.Line, "unknown key %s (allowed: %s)", show(k), strings.Join(allowed, ", "))
+			continue
+		}
+		p := k
+		if path != "" {
+			p = path + "." + k
+		}
+		d.lines[p] = kn.Line
+		if r := d.resolve(vn); r != nil && isNull(r) {
+			continue
+		}
+		fn(p, vn)
+	}
+}
+
+// list returns a sequence's entries; the file's null means no entries.
+func (d *decoder) list(n *yaml.Node, label string) ([]*yaml.Node, bool) {
+	line := n.Line
+	n = d.resolve(n)
+	if n == nil {
+		d.tooBig(line)
+		return nil, false
+	}
+	if d.badTag(n, label) {
+		return nil, false
+	}
+	if n.Kind != yaml.SequenceNode {
+		d.add(n.Line, "%s must be a list, like [a, b] or one \"- item\" per line, not %s", label, kindName(n))
+		return nil, false
+	}
+	return n.Content, true
+}
+
+var topKeys = []string{"version", "name", "type", "php", "node", "server", "octane", "https", "domains", "build_dir", "database", "services", "workers", "setup"}
+
+func (d *decoder) root(n *yaml.Node) *File {
+	n = d.resolve(n)
+	if n == nil || (n.Kind == yaml.ScalarNode && isNull(n)) {
+		d.add(0, "the file is empty; it needs at least `version: 1`")
+		return nil
+	}
+	if n.Kind != yaml.MappingNode {
+		d.add(n.Line, "the file must be a mapping of keys (version: 1, name: shop, ...), not %s", kindName(n))
+		return nil
+	}
+	if d.checkNewer(n) {
+		return nil
+	}
+	f := &File{}
+	hasVersion := false
+	d.mapping(n, "", "the file", topKeys, func(p string, v *yaml.Node) {
+		switch p {
+		case "version":
+			if x, present, ok := d.integer(v, "version", " (this Mullion reads version 1)"); ok && present {
+				f.Version, hasVersion = x, true
+			}
+		case "name":
+			f.Name = d.str(v, "name")
+		case "type":
+			f.Type = d.str(v, "type")
+		case "php":
+			f.PHP = d.str(v, "php")
+		case "node":
+			f.Node = d.str(v, "node")
+		case "server":
+			f.Server = d.str(v, "server")
+		case "octane":
+			d.octane(v, f)
+		case "https":
+			if b, ok := d.boolean(v, "https"); ok {
+				f.HTTPS = b
+			}
+		case "domains":
+			f.Domains = d.strList(v, "domains", "domains entry")
+		case "build_dir":
+			f.BuildDir = d.str(v, "build_dir")
+		case "database":
+			d.database(v, f)
+		case "services":
+			f.Services = d.strList(v, "services", "services entry")
+		case "workers":
+			d.workers(v, f)
+		case "setup":
+			f.Setup = d.strList(v, "setup", "setup command")
+		}
+	})
+	if !hasVersion && !d.hasProblemAt("version") {
+		d.add(n.Line, "version is missing; start the file with `version: 1`")
+	}
+	return f
+}
+
+func (d *decoder) hasProblemAt(path string) bool {
+	line, ok := d.lines[path]
+	if !ok {
+		return false
+	}
+	for _, p := range d.probs {
+		if p.Line == line {
+			return true
+		}
+	}
+	return false
+}
+
+// checkNewer looks at the version first: a file written for a newer
+// Mullion may use keys this one does not know, so only the version is
+// worth reporting.
+func (d *decoder) checkNewer(n *yaml.Node) bool {
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		kn, vn := n.Content[i], n.Content[i+1]
+		if kn.Kind != yaml.ScalarNode || kn.Value != "version" {
+			continue
+		}
+		if vn.Kind == yaml.ScalarNode && vn.ShortTag() == "!!int" && digitsRE.MatchString(vn.Value) {
+			if v, err := strconv.Atoi(vn.Value); err != nil || v > CurrentVersion {
+				d.newer = &ParseError{File: d.file, newer: true, Problems: []Problem{{Line: kn.Line, Msg: fmt.Sprintf(
+					"needs a newer Mullion: this file is version %s and this Mullion reads up to version %d (run `mullion upgrade`)",
+					clean(vn.Value), CurrentVersion)}}}
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (d *decoder) str(n *yaml.Node, label string) string {
+	s, _, _ := d.text(n, label)
+	return s
+}
+
+// strList reads a list of texts. A null entry becomes "", which
+// validation reports as empty.
+func (d *decoder) strList(n *yaml.Node, label, entry string) []string {
+	items, ok := d.list(n, label)
+	if !ok {
+		return nil
+	}
+	var out []string
+	for i, it := range items {
+		d.lines[fmt.Sprintf("%s[%d]", label, i)] = it.Line
+		s, _, _ := d.text(it, fmt.Sprintf("%s %d", entry, i+1))
+		out = append(out, s) // on a bad entry s is "" and the problem is recorded
+	}
+	return out
+}
+
+func (d *decoder) octane(n *yaml.Node, f *File) {
+	o := &Octane{}
+	f.Octane = o
+	d.mapping(n, "octane", "octane", []string{"workers", "watch"}, func(p string, v *yaml.Node) {
+		switch p {
+		case "octane.workers":
+			if x, present, ok := d.integer(v, "octane workers", " from 1 to 64"); ok && present {
+				if x < 1 || x > 64 {
+					d.add(v.Line, "octane workers is %d; it must be a whole number from 1 to 64", x)
+				}
+				o.Workers = x
+			}
+		case "octane.watch":
+			if b, ok := d.boolean(v, "octane watch"); ok {
+				o.Watch = b
+			}
+		}
+	})
+}
+
+func (d *decoder) database(n *yaml.Node, f *File) {
+	db := &Database{}
+	f.Database = db
+	d.mapping(n, "database", "database", []string{"engine", "version", "name"}, func(p string, v *yaml.Node) {
+		switch p {
+		case "database.engine":
+			db.Engine = d.str(v, "database engine")
+		case "database.version":
+			db.Version = d.str(v, "database version")
+		case "database.name":
+			db.Name = d.str(v, "database name")
+		}
+	})
+}
+
+func (d *decoder) workers(n *yaml.Node, f *File) {
+	items, ok := d.list(n, "workers")
+	if !ok {
+		return
+	}
+	for i, it := range items {
+		base := fmt.Sprintf("workers[%d]", i)
+		d.lines[base] = it.Line
+		w := Worker{}
+		d.mapping(it, base, fmt.Sprintf("worker %d", i+1), []string{"name", "command", "autostart"}, func(p string, v *yaml.Node) {
+			switch strings.TrimPrefix(p, base+".") {
+			case "name":
+				w.Name = d.str(v, fmt.Sprintf("worker %d name", i+1))
+			case "command":
+				w.Command = d.str(v, fmt.Sprintf("worker %d command", i+1))
+			case "autostart":
+				if b, ok := d.boolean(v, fmt.Sprintf("worker %d autostart", i+1)); ok && b != nil {
+					w.AutoStart = *b
+				}
+			}
+		})
+		f.Workers = append(f.Workers, w)
+	}
+}
+
+// ---------------------------------------------------------------------
+// Validation: the rules for a File, shared by Parse and Validate.
+
+type vproblem struct {
+	path string // where the value was written, for the line lookup
+	msg  string
+}
+
+var (
+	versionRE = regexp.MustCompile(`^[0-9]{1,4}(\.[0-9]{1,4}){0,2}$`)
+	dbNameRE  = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
+)
+
+type validator struct{ probs []vproblem }
+
+func (v *validator) add(path, format string, args ...any) {
+	v.probs = append(v.probs, vproblem{path, fmt.Sprintf(format, args...)})
+}
+
+func validate(f *File) []vproblem {
+	v := &validator{}
+	if f == nil {
+		v.add("", "the file is empty; it needs at least `version: 1`")
+		return v.probs
+	}
+	switch {
+	case f.Version == 0:
+		v.add("version", "version is missing; start the file with `version: 1`")
+	case f.Version != CurrentVersion:
+		v.add("version", "version %d is not valid; this Mullion reads version %d", f.Version, CurrentVersion)
+	}
+
+	if v.plain("name", "name", f.Name) && f.Name != "" && !config.ValidDNSLabel(f.Name) {
+		v.add("name", "name %s is not a valid site name; use lowercase letters, digits and dashes (at most 63, not starting or ending with a dash), like \"my-shop\"", show(f.Name))
+	}
+	v.oneOf("type", "type", f.Type, Types)
+	v.oneOf("server", "server", f.Server, Servers)
+	v.version("php", "php", f.PHP)
+	v.version("node", "node", f.Node)
+
+	if f.Type == "node" || f.Type == "static" {
+		for _, k := range [...]struct{ path, set string }{{"php", f.PHP}, {"server", f.Server}} {
+			if k.set != "" {
+				v.add(k.path, "%s applies to PHP sites, but this file says type: %s; remove %s or change the type", k.path, f.Type, k.path)
+			}
+		}
+		if f.Octane != nil {
+			v.add("octane", "octane applies to PHP sites, but this file says type: %s; remove octane or change the type", f.Type)
+		}
+	}
+	if f.Octane != nil {
+		if f.Server != "octane" {
+			have := "no server is set"
+			if f.Server != "" {
+				have = "the server is " + show(f.Server)
+			}
+			v.add("octane", "octane settings only apply with server: octane (%s); add `server: octane` or remove the octane block", have)
+		}
+		if w := f.Octane.Workers; w != 0 && (w < 1 || w > 64) {
+			v.add("octane.workers", "octane workers is %d; it must be a whole number from 1 to 64", w)
+		}
+	}
+
+	v.domains(f.Domains)
+	v.buildDir(f.BuildDir)
+	if db := f.Database; db != nil {
+		v.database(db)
+	}
+	v.services(f.Services)
+	v.workers(f.Workers)
+	v.setup(f.Setup)
+	return v.probs
+}
+
+// plain reports whether s is free of control characters, adding a
+// problem when it is not. Tabs are not allowed in plain values.
+func (v *validator) plain(path, label, s string) bool {
+	if msg := badText(s, false); msg != "" {
+		v.add(path, "%s %s", label, msg)
+		return false
+	}
+	return true
+}
+
+func (v *validator) oneOf(path, label, s string, allowed []string) {
+	if !v.plain(path, label, s) || s == "" {
+		return
+	}
+	for _, a := range allowed {
+		if s == a {
+			return
+		}
+	}
+	v.add(path, "%s %s is not supported; use %s", label, show(s), orList(allowed))
+}
+
+func (v *validator) version(path, label, s string) {
+	if !v.plain(path, label, s) || s == "" {
+		return
+	}
+	if !versionRE.MatchString(s) {
+		v.add(path, "%s %s is not a version; write a branch like \"8.4\" or a full version like \"8.4.27\"", label, show(s))
+	}
+}
+
+func (v *validator) domains(ds []string) {
+	if len(ds) > MaxDomains {
+		v.add("domains", "domains lists %d entries; the limit is %d", len(ds), MaxDomains)
+		return
+	}
+	seen := map[string]bool{}
+	for i, d := range ds {
+		path := fmt.Sprintf("domains[%d]", i)
+		label := fmt.Sprintf("domains entry %d", i+1)
+		if !v.plain(path, label, d) {
+			continue
+		}
+		norm, err := config.NormalizeAlias(d, "")
+		switch {
+		case err != nil:
+			v.add(path, "%s: %s", label, clean(err.Error()))
+		case norm != d:
+			v.add(path, "%s %s should be written %s", label, show(d), show(norm))
+		case seen[d]:
+			v.add(path, "domains lists %s twice", show(d))
+		}
+		seen[d] = true
+	}
+}
+
+func (v *validator) buildDir(s string) {
+	if !v.plain("build_dir", "build_dir", s) || s == "" {
+		return
+	}
+	switch {
+	case strings.Contains(s, `\`):
+		v.add("build_dir", "build_dir %s uses backslashes; write it with forward slashes, like %s", show(s), show(strings.ReplaceAll(s, `\`, "/")))
+	case strings.HasPrefix(s, "/") || strings.Contains(s, ":"):
+		v.add("build_dir", "build_dir %s must be a folder inside the project, written relative to it, like \"dist\" (no leading /, no drive letter)", show(s))
+	case strings.ContainsAny(s, "<>\"|?*"):
+		v.add("build_dir", "build_dir %s contains characters that are not allowed in a folder name (< > \" | ? *)", show(s))
+	case len(s) > maxBuildDir:
+		v.add("build_dir", "build_dir is %d characters long; the limit is %d", len(s), maxBuildDir)
+	default:
+		bad := path.Clean(s) != s || s == "."
+		for _, seg := range strings.Split(s, "/") {
+			if seg == ".." || strings.HasSuffix(seg, ".") || strings.HasSuffix(seg, " ") {
+				bad = true
+			}
+		}
+		if bad {
+			v.add("build_dir", "build_dir %s must stay inside the project and be written plainly: no .., ./, //, trailing / or trailing dots; like \"dist\" or \"web/dist\"", show(s))
+		}
+	}
+}
+
+func (v *validator) database(db *Database) {
+	if !v.plain("database.engine", "database engine", db.Engine) {
+		return
+	}
+	if db.Engine == "" {
+		v.add("database", "database needs an engine: %s", orList(Engines))
+	} else {
+		v.oneOf("database.engine", "database engine", db.Engine, Engines)
+	}
+	v.version("database.version", "database version", db.Version)
+	if v.plain("database.name", "database name", db.Name) && db.Name != "" && !dbNameRE.MatchString(db.Name) {
+		v.add("database.name", "database name %s is not allowed; use letters, digits and underscores, up to 64 characters", show(db.Name))
+	}
+}
+
+func (v *validator) services(ss []string) {
+	seen := map[string]bool{}
+	for i, s := range ss {
+		path := fmt.Sprintf("services[%d]", i)
+		label := fmt.Sprintf("services entry %d", i+1)
+		if !v.plain(path, label, s) {
+			continue
+		}
+		ok := false
+		for _, a := range ServiceChoices {
+			ok = ok || a == s
+		}
+		switch {
+		case !ok:
+			v.add(path, "service %s is not available; use %s", show(s), orList(ServiceChoices))
+		case seen[s]:
+			v.add(path, "services lists %s twice", show(s))
+		}
+		seen[s] = true
+	}
+}
+
+func (v *validator) workers(ws []Worker) {
+	if len(ws) > MaxWorkers {
+		v.add("workers", "workers lists %d entries; the limit is %d", len(ws), MaxWorkers)
+		return
+	}
+	names := map[string]int{}
+	for i, w := range ws {
+		base := fmt.Sprintf("workers[%d]", i)
+		nameLabel := fmt.Sprintf("worker %d name", i+1)
+		if v.plain(base+".name", nameLabel, w.Name) {
+			switch {
+			case strings.TrimSpace(w.Name) == "":
+				v.add(base+".name", "worker %d needs a name", i+1)
+			case utf8.RuneCountInString(w.Name) > maxNameLen:
+				v.add(base+".name", "%s is %d characters long; the limit is %d", nameLabel, utf8.RuneCountInString(w.Name), maxNameLen)
+			default:
+				key := strings.ToLower(w.Name)
+				if first, dup := names[key]; dup {
+					v.add(base+".name", "worker name %s is used twice (workers %d and %d); names must be unique", show(w.Name), first, i+1)
+				}
+				names[key] = i + 1
+			}
+		}
+		v.command(base+".command", fmt.Sprintf("worker %d command", i+1), w.Command)
+	}
+}
+
+func (v *validator) setup(cs []string) {
+	if len(cs) > MaxSetup {
+		v.add("setup", "setup lists %d commands; the limit is %d", len(cs), MaxSetup)
+		return
+	}
+	for i, c := range cs {
+		v.command(fmt.Sprintf("setup[%d]", i), fmt.Sprintf("setup command %d", i+1), c)
+	}
+}
+
+// command checks a line of shell: one line of plain text, which a person
+// can read in full in the plan before approving it.
+func (v *validator) command(path, label, c string) {
+	if msg := badText(c, true); msg != "" {
+		v.add(path, "%s %s", label, msg)
+		return
+	}
+	switch {
+	case strings.TrimSpace(c) == "":
+		v.add(path, "%s is empty", label)
+	case len(c) > MaxCommand:
+		v.add(path, "%s is %d bytes long; the limit is %d", label, len(c), MaxCommand)
+	}
+}
+
+// badText describes the first character of s that must not appear in the
+// file, or returns "" when s is clean. Control characters (ESC, CR, NUL,
+// DEL, C1), invisible and bidirectional format characters, and line and
+// paragraph separators could hide part of a command in a terminal.
+func badText(s string, command bool) string {
+	for i, r := range s {
+		switch {
+		case r == utf8.RuneError:
+			if _, size := utf8.DecodeRuneInString(s[i:]); size == 1 {
+				return "is not valid UTF-8"
+			}
+		case r == '\n' && command:
+			return fmt.Sprintf("must be one line (it has a line break at position %d); write each command as its own list entry", pos(s, i))
+		case r == '\t' && command:
+			continue
+		case unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp):
+			return fmt.Sprintf("contains the control character %s at position %d; control characters can hide text in a terminal", runeName(r), pos(s, i))
+		}
+	}
+	return ""
+}
+
+func pos(s string, byteIdx int) int { return utf8.RuneCountInString(s[:byteIdx]) + 1 }
+
+var runeNames = map[rune]string{
+	0x00: "NUL", 0x07: "bell", 0x08: "backspace", 0x09: "tab", 0x0A: "line feed", 0x0D: "carriage return", 0x1B: "escape",
+	0x7F: "delete", 0x85: "next line", 0x200B: "zero-width space", 0x200E: "left-to-right mark", 0x200F: "right-to-left mark",
+	0x2028: "line separator", 0x2029: "paragraph separator",
+	0x202A: "left-to-right embedding", 0x202B: "right-to-left embedding", 0x202C: "pop directional formatting",
+	0x202D: "left-to-right override", 0x202E: "right-to-left override",
+	0x2066: "left-to-right isolate", 0x2067: "right-to-left isolate", 0x2068: "first strong isolate", 0x2069: "pop directional isolate",
+	0xFEFF: "byte order mark",
+}
+
+func runeName(r rune) string {
+	if n, ok := runeNames[r]; ok {
+		return fmt.Sprintf("U+%04X (%s)", r, n)
+	}
+	return fmt.Sprintf("U+%04X", r)
+}
+
+func orList(a []string) string {
+	if len(a) == 1 {
+		return a[0]
+	}
+	return strings.Join(a[:len(a)-1], ", ") + " or " + a[len(a)-1]
+}
+
+// show quotes text taken from the file for a message: escaped, so it
+// cannot carry control characters, and cut short.
+func show(s string) string {
+	const max = 60
+	if utf8.RuneCountInString(s) > max {
+		r := []rune(s)
+		s = string(r[:max]) + "..."
+	}
+	return strconv.Quote(s)
+}
+
+// clean makes a library message safe to print: anything that is not
+// plain printable text becomes "?".
+func clean(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == utf8.RuneError || unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
+			return '?'
+		}
+		return r
+	}, s)
+}
