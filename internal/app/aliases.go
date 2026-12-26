@@ -2,7 +2,6 @@ package app
 
 import (
 	"fmt"
-	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -15,35 +14,13 @@ import (
 )
 
 // WildcardAlias is the alias entry that serves every subdomain of a site.
-const WildcardAlias = "*"
+const WildcardAlias = config.WildcardAlias
 
-var dnsLabelRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
-
-// NormalizeAlias validates one subdomain label for the site host (e.g.
-// "shop.test") and returns its canonical form: lowercase, no surrounding
-// dots, and — as a convenience — with a pasted ".<host>" suffix removed
-// ("api.shop.test" -> "api"). Nested labels ("v1.api") are fine; the
-// wildcard is exactly "*".
+// NormalizeAlias validates one subdomain label for the site host and
+// returns its canonical form; the rule lives in config so the project
+// file parser shares it.
 func NormalizeAlias(label, host string) (string, error) {
-	l := strings.Trim(strings.ToLower(strings.TrimSpace(label)), ".")
-	if host != "" {
-		l = strings.TrimSuffix(l, "."+strings.ToLower(host))
-	}
-	if l == WildcardAlias {
-		return l, nil
-	}
-	if l == "" {
-		return "", fmt.Errorf("empty subdomain")
-	}
-	for _, part := range strings.Split(l, ".") {
-		if !dnsLabelRE.MatchString(part) {
-			return "", fmt.Errorf("invalid subdomain %q (letters, digits and dashes per label, e.g. \"api\" or \"v1.api\"; or \"*\" for every subdomain)", label)
-		}
-	}
-	if len(l)+1+len(host) > 253 {
-		return "", fmt.Errorf("subdomain %q makes the hostname longer than 253 characters", label)
-	}
-	return l, nil
+	return config.NormalizeAlias(label, host)
 }
 
 // normalizeAliases validates, dedupes and sorts a site's alias list.
