@@ -130,6 +130,17 @@ func (a *App) SetSitePinned(name string, pinned bool) error {
 	return a.State.Save()
 }
 
+// SetSiteHidden moves a site to the Sites page's Hidden list (or back).
+// Display only: the site keeps being served, so no Apply is needed.
+func (a *App) SetSiteHidden(name string, hidden bool) error {
+	site := a.State.FindSite(name)
+	if site == nil {
+		return fmt.Errorf("no site named %q", name)
+	}
+	site.Hidden = hidden
+	return a.State.Save()
+}
+
 // NodeNpm pairs an installed Node version with the npm version it
 // currently ships, for the control panel's Node page.
 type NodeNpm struct {

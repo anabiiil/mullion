@@ -266,8 +266,9 @@ The **Sites** page shows every linked project as a card. Each card has
 the framework and major version (Laravel, Symfony, WordPress, Nuxt,
 Next.js, Vue, React, Svelte, Astro, …), the language, the package
 manager, the PHP or Node version, the Git branch, and every domain the
-site answers on. You can search, filter by Backend, Frontend or Pinned,
-pin favorites, copy a path, or show a project in Finder or Explorer. Open
+site answers on. You can search, filter by Frontend, Backend or Pinned,
+pin favorites, hide projects you rarely need (they keep working, under the
+Hidden filter), copy a path, or show a project in Finder or Explorer. Open
 several projects as tabs, or pop one out into its own window.
 
 <p align="center">

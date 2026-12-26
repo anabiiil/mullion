@@ -190,6 +190,31 @@ func TestSetSitePinned(t *testing.T) {
 	}
 }
 
+func TestSetSiteHidden(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	a, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.State.Sites = []config.Site{{Name: "hidden-blog", Path: t.TempDir(), Pinned: true}}
+	for _, want := range []bool{true, false} {
+		if err := a.SetSiteHidden("hidden-blog", want); err != nil {
+			t.Fatal(err)
+		}
+		b, err := New()
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := b.State.FindSite("hidden-blog")
+		if s == nil || s.Hidden != want || !s.Pinned {
+			t.Fatalf("saved site after hidden=%v: %+v", want, s)
+		}
+	}
+	if err := a.SetSiteHidden("nope", true); err == nil {
+		t.Error("SetSiteHidden on an unknown site should fail")
+	}
+}
+
 func TestSetSitePinnedUnknownSite(t *testing.T) {
 	a := newTestApp(t)
 	if err := a.SetSitePinned("nope", true); err == nil {

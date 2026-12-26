@@ -190,6 +190,9 @@ type Site struct {
 	Aliases []string `json:"aliases,omitempty"`
 	// Pinned floats the site to the top of the Sites page.
 	Pinned bool `json:"pinned,omitempty"`
+	// Hidden keeps the site out of the Sites page's lists (it has its own
+	// Hidden filter there). Display only: the site is served as before.
+	Hidden bool `json:"hidden,omitempty"`
 	// Workers are long-running background commands supervised for this
 	// site (queue workers, the Laravel scheduler, custom daemons).
 	Workers []Worker `json:"workers,omitempty"`

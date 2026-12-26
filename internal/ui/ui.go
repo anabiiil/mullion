@@ -1378,6 +1378,7 @@ func getState(a *app.App, r *http.Request) (any, error) {
 		// every hostname the site answers on (apex first).
 		Detect  detect.Info `json:"detect"`
 		Pinned  bool        `json:"pinned"`
+		Hidden  bool        `json:"hidden"`
 		Aliases []string    `json:"aliases"`
 		Hosts   []string    `json:"hosts"`
 	}
@@ -1414,6 +1415,7 @@ func getState(a *app.App, r *http.Request) (any, error) {
 			URL:       scheme + "://" + a.State.Host(s),
 			Detect:    detect.Project(s.Path),
 			Pinned:    s.Pinned,
+			Hidden:    s.Hidden,
 			Aliases:   nonNilStrings(s.Aliases),
 			Hosts:     app.SiteHosts(s, a.State.Config.TLD),
 		})
@@ -1544,6 +1546,16 @@ func registerPanelPages(api func(path string, h func(a *app.App, r *http.Request
 			return nil, err
 		}
 		return nil, a.SetSitePinned(in.Name, in.Pinned)
+	})
+	api("/api/sites/hide", func(a *app.App, r *http.Request) (any, error) {
+		var in struct {
+			Name   string
+			Hidden bool
+		}
+		if err := decodeJSON(r, &in); err != nil {
+			return nil, err
+		}
+		return nil, a.SetSiteHidden(in.Name, in.Hidden)
 	})
 	// Read-only: the cards only show aliases as chips — editing them
 	// belongs to the project page.

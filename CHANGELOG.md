@@ -2,9 +2,16 @@
 
 All notable changes to Mullion. Versions follow [semantic versioning](https://semver.org).
 
-## Unreleased
+## 2.8.0 — 2026-12-26
 
 ### Added
+
+- **Hide projects on the Sites page.** The eye button on a card (or its
+  ⋯ menu) moves a project out of the list and into the new Hidden
+  filter, where you can bring it back. A hidden project keeps working:
+  only the list changes.
+- **Frontend projects come first** on the Sites page, with the backend
+  ones below them.
 
 - **Real logos for your projects and databases.** Each project shows the
   logo of the framework it uses (Laravel, Symfony, WordPress, Next.js,
