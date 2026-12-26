@@ -16,30 +16,37 @@ All notable changes to Mullion. Versions follow [semantic versioning](https://se
   theirs too. They work offline, in light and dark, and the sources and
   licences are listed in `internal/ui/logos/LICENSES.md`.
 
-- **Laravel Octane that is comfortable to develop with.** On FrankenPHP,
-  a Laravel site's Settings → Server card now has the Octane controls:
+- **Laravel Octane that is comfortable to develop with.** On a Laravel
+  project's Settings → Server card (other PHP projects get no Octane
+  controls there unless they already run it):
   - **Auto reload**, on by default: Octane starts with `--watch`, so code
     changes show up without a restart (FrankenPHP's own watcher, no Node
-    needed). It needs Octane 2.11.0 or newer, the card says so when the
-    installed version is older, and it is off while production-like mode
-    is on.
+    needed). It needs Octane 2.11.0 or newer; the toggle shows off with
+    the reason when that isn't the case, and while production-like mode
+    is on (the saved setting is kept).
   - **Workers**: how many Octane workers a site runs, 1 to 64, default 2.
+    Both settings are saved while worker mode is off.
   - **Reload** restarts the workers through the site's own FrankenPHP
     admin endpoint, so the app boots again from disk without the site
-    going down.
-  - **Install Octane**: while `laravel/octane` is missing, a button
-    (after asking, since it edits `composer.json`) runs `composer require
-    laravel/octane` with the site's PHP, shows Composer's output live and
-    turns worker mode on, or says why the project can't take it.
+    going down. Saving the settings and Reload run as jobs.
+  - **Install Octane**: while `laravel/octane` is missing, a button (also
+    on a PHP-FPM site, where it switches the site to FrankenPHP) runs
+    `composer require laravel/octane` with the site's PHP after asking,
+    since it edits `composer.json`, shows Composer's output live and turns
+    worker mode on, or says why the project can't take it. The server
+    choice is locked while it runs; a server changed meanwhile is left as
+    it is; Stop works until Composer is done; a reloaded page follows the
+    running install. When Octane is installed but the site is on PHP-FPM,
+    *Turn on worker mode* switches it.
   - A short note on what worker mode keeps in memory: keep requests and
     users out of static properties and singletons.
-  - A site on PHP-FPM just says that Octane is available on FrankenPHP.
 - **`mullion octane [status|install|on|off|reload] [site]`** does the
-  same from the terminal, with `on --workers N --watch=false`.
-  `mullion server <site>` shows the worker count and auto reload.
-  Existing sites in worker mode restart once after the upgrade, because
-  they now start with `--workers` and `--watch`; classic FrankenPHP and
-  PHP-FPM sites are not restarted.
+  same from the terminal. `on` keeps the saved worker count and auto
+  reload unless given `--workers N` or `--watch=false` (the first time:
+  2 workers, auto reload on). `mullion server <site>` shows the worker
+  count and auto reload. Existing sites in worker mode restart once after
+  the upgrade, because they now start with `--workers` and `--watch`;
+  classic FrankenPHP and PHP-FPM sites are not restarted.
 
 ### Fixed
 
