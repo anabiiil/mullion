@@ -1,0 +1,11 @@
+package app
+
+import (
+	"testing"
+
+	"pm/internal/testhome"
+)
+
+// TestMain runs this package's tests with a temporary home folder, so no
+// test can reach the real shell profiles or ~/.mullion.
+func TestMain(m *testing.M) { testhome.Main(m) }
