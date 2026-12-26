@@ -2,21 +2,26 @@
 
 package share
 
-// A manual check against the real Cloudflare (network, ~30 s):
+// A manual check against the real Cloudflare (network, about a minute):
 //
 //	SHARE_LIVE_HOME=/some/scratch/dir go test -tags sharelive -run Live -v ./internal/share/
 //
-// It downloads cloudflared into $SHARE_LIVE_HOME (never ~/.mullion),
-// publishes a toy page behind the gate for at most 90 seconds and stops.
+// It downloads cloudflared into $SHARE_LIVE_HOME (never ~/.mullion) and
+// runs Serve in a separate gate process for a toy page, for at most 100
+// seconds. Through the public URL it checks the login page, a wrong
+// password, the login, the rewritten page and an open path; then it
+// SIGKILLs the gate and checks that cloudflared went with it.
 
 import (
-	"context"
+	"encoding/json"
 	"io"
-	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"os"
+	"os/exec"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -29,17 +34,29 @@ func TestLiveQuickTunnel(t *testing.T) {
 		t.Skip("SHARE_LIVE_HOME not set")
 	}
 	paths := pmdir.Paths{Home: home}
-	var seenXFF string
+	var seenXFF, seenHook string
 	u := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/hook" {
+			seenHook = r.Method + " " + r.RequestURI
+			io.WriteString(w, "hook ok")
+			return
+		}
 		seenXFF = r.Header.Get("X-Forwarded-For")
 		w.Header().Set("Content-Type", "text/html")
 		io.WriteString(w, `<p>toy fixture</p><a href="https://toy.test/next">next</a>`)
 	})
 	o := Options{Site: "toy", SiteHost: "toy.test", Upstream: strings.TrimPrefix(u.URL, "http://"),
-		Password: testPW, Expires: time.Now().Add(90 * time.Second), Open: []string{"/hook"}}
-	done := make(chan error, 1)
+		Password: testPW, Expires: time.Now().Add(100 * time.Second), Open: []string{"/hook"}}
+	spec, _ := json.Marshal(map[string]any{"Home": home, "Opts": o})
+	self, _ := os.Executable()
+	gate := exec.Command(self, "-test.run=^$")
+	gate.Env = append(os.Environ(), "SHARE_TEST_SERVE="+string(spec), "SHARE_TEST_REAL_DOH=1")
 	start := time.Now()
-	go func() { done <- Serve(context.Background(), paths, o) }()
+	if err := gate.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Process.Kill()
+
 	var st State
 	for deadline := time.Now().Add(80 * time.Second); ; time.Sleep(250 * time.Millisecond) {
 		s, err := Load(paths, "toy")
@@ -51,72 +68,100 @@ func TestLiveQuickTunnel(t *testing.T) {
 			t.Fatalf("not ready: %+v %v", s, err)
 		}
 	}
-	t.Logf("public URL %s after %s", st.URL, time.Since(start).Round(time.Millisecond))
-	defer func() {
-		Stop(paths, "toy")
-		<-done
-		if processAlive(st.TunnelPID) {
-			t.Errorf("cloudflared %d still running", st.TunnelPID)
-		}
-	}()
+	t.Logf("ready after %s: %s (note %q, gate pid %d, cloudflared pid %d)",
+		time.Since(start).Round(time.Millisecond), st.URL, st.Note, st.PID, st.TunnelPID)
 
-	// A brand-new trycloudflare name is often cached as missing by the
-	// system resolver: ask Cloudflare's resolver directly.
-	resolver := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, network, "1.1.1.1:53")
-	}}
-	dialer := &net.Dialer{Resolver: resolver, Timeout: 10 * time.Second}
-	client := &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{DialContext: dialer.DialContext}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Timeout: 15 * time.Second, Jar: jar,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	do := func(req *http.Request) (*http.Response, string) {
+		t.Helper()
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", req.Method, req.URL, err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		return resp, string(b)
+	}
+	// First lookups go through the system resolver, as a browser's would.
 	var resp *http.Response
-	var err error
-	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(time.Second) {
-		resp, err = client.Get(st.URL + "/")
-		if err == nil && resp.StatusCode != 530 && resp.StatusCode != 502 {
-			break
-		}
+	var body string
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(time.Second) {
+		req, _ := http.NewRequest("GET", st.URL+"/orders?id=3", nil)
+		r, err := client.Do(req)
 		if err == nil {
-			resp.Body.Close()
+			b, _ := io.ReadAll(r.Body)
+			r.Body.Close()
+			resp, body = r, string(b)
+			if r.StatusCode != 530 && r.StatusCode != 502 {
+				break
+			}
 		}
+		if time.Now().After(deadline) {
+			t.Fatalf("public URL unreachable: %v %v", err, r)
+		}
+		t.Logf("not yet: %v", err)
 	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	t.Logf("GET / without password: %d, X-Robots-Tag %q, login page %v, names site %v",
-		resp.StatusCode, resp.Header.Get("X-Robots-Tag"), strings.Contains(string(body), "Shared from Mullion"), strings.Contains(string(body), "toy"))
+	t.Logf("GET /orders?id=3: %d, login page %v, names site %v, X-Robots-Tag %q, Referrer-Policy %q",
+		resp.StatusCode, strings.Contains(body, "Shared from Mullion"), strings.Contains(body, "toy"),
+		resp.Header.Get("X-Robots-Tag"), resp.Header.Get("Referrer-Policy"))
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated: %d", resp.StatusCode)
 	}
 
-	form := url.Values{"password": {testPW}, "next": {"/"}}
-	req, _ := http.NewRequest("POST", st.URL+loginPath, strings.NewReader(form.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Origin", st.URL)
-	resp, err = client.Do(req)
+	post := func(pw string) *http.Response {
+		form := url.Values{"password": {pw}, "next": {"/orders?id=3"}}
+		req, _ := http.NewRequest("POST", st.URL+loginPath, strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", st.URL) // what the page's own form sends under Referrer-Policy same-origin
+		req.Header.Set("Referer", st.URL+"/orders?id=3")
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		r, _ := do(req)
+		return r
+	}
+	if r := post("wrong-password"); r.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("wrong password: %d", r.StatusCode)
+	} else {
+		t.Logf("wrong password: %d", r.StatusCode)
+	}
+	r := post(testPW)
+	t.Logf("login: %d → %q, cookie kept %v", r.StatusCode, r.Header.Get("Location"), len(jar.Cookies(mustParse(st.URL))) > 0)
+	req, _ := http.NewRequest("GET", st.URL+"/orders?id=3", nil)
+	resp, body = do(req)
+	t.Logf("GET page with cookie: %d %q (X-Forwarded-For at the gate's upstream: %q, Cache-Control %q, CDN %q)",
+		resp.StatusCode, body, seenXFF, resp.Header.Get("Cache-Control"), resp.Header.Get("Cloudflare-CDN-Cache-Control"))
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, st.URL+"/next") {
+		t.Fatal("page not served rewritten")
+	}
+
+	// The open path without any cookie.
+	bare := &http.Client{Timeout: 15 * time.Second}
+	req, _ = http.NewRequest("POST", st.URL+"/hook?x=1", strings.NewReader("{}"))
+	hr, err := bare.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
-	var cookie string
-	for _, c := range resp.Cookies() {
-		if c.Name == cookieName {
-			cookie = c.Name + "=" + c.Value
+	hb, _ := io.ReadAll(hr.Body)
+	hr.Body.Close()
+	t.Logf("open path without login: %d %q (site saw %q)", hr.StatusCode, hb, seenHook)
+	if hr.StatusCode != 200 || seenHook != "POST /hook?x=1" {
+		t.Fatal("open path failed")
+	}
+
+	// Hard kill.
+	gate.Process.Signal(syscall.SIGKILL)
+	gate.Wait()
+	killed := time.Now()
+	for processAlive(st.TunnelPID) {
+		if time.Since(killed) > 5*time.Second {
+			syscall.Kill(st.TunnelPID, syscall.SIGKILL)
+			t.Fatalf("cloudflared %d outlived its SIGKILLed gate", st.TunnelPID)
 		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	t.Logf("login: %d, cookie set %v", resp.StatusCode, cookie != "")
-	req, _ = http.NewRequest("GET", st.URL+"/", nil)
-	req.Header.Set("Cookie", cookie)
-	resp, err = client.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ = io.ReadAll(resp.Body)
-	resp.Body.Close()
-	t.Logf("GET / with cookie: %d %q (X-Forwarded-For seen by site: %q, Cache-Control %q)",
-		resp.StatusCode, body, seenXFF, resp.Header.Get("Cache-Control"))
-	if !strings.Contains(string(body), st.URL+"/next") {
-		t.Fatal("page not rewritten to the public URL")
-	}
-	t.Logf("total %s", time.Since(start).Round(time.Millisecond))
+	t.Logf("gate SIGKILLed; cloudflared gone after %s", time.Since(killed).Round(time.Millisecond))
+	t.Logf("Sweep: %v; total %s", Sweep(paths), time.Since(start).Round(time.Millisecond))
 }
+
+func mustParse(s string) *url.URL { u, _ := url.Parse(s); return u }
