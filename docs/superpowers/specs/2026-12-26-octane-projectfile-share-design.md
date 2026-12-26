@@ -115,7 +115,8 @@ A "Project file" card in the project's Settings:
 - **No file:** "Create mullion.yml", with a preview.
 - **File present:** in sync, or the list of differences with an **Apply** button. Apply shows the same plan with every command in full, and asks.
 - **Invalid file:** the error with its line.
-- Linking a folder that has a `mullion.yml` offers to apply it. It never applies it silently.
+- Linking a folder that has a `mullion.yml` offers to apply it. It never applies it silently. A Node site linked that way waits with its dev server paused (no dependency install starts under the setup commands); Apply starts it after setup, or the first visit wakes it.
+- `up` plans again once it holds the site's "up running" record (created exclusively) and runs only if that plan is the one shown; otherwise the terminal shows the new plan and asks again, and the panel answers that the plan changed. Closing the panel cancels its running jobs and their commands.
 
 ## 3. Sharing
 

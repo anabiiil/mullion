@@ -78,7 +78,11 @@ All notable changes to Mullion. Versions follow [semantic versioning](https://se
   start fails the run with its log. Workers you added by hand are never
   changed by `up`. While `up` sets a site up, opening it shows a "being
   set up" page instead of starting its dev server, and upgrades, PHP and
-  Node removals and updates, unlink and rename wait for it.
+  Node removals and updates, unlink and rename wait for it. A Node site
+  linked from a folder with `mullion.yml` waits with its dev server
+  paused until the file is applied or the site is opened. If the plan
+  changed between the question and the start, `up` shows the new one and
+  asks again. Closing the panel stops the commands its jobs run.
 - Starting or installing a database, Redis or Mail no longer overwrites
   settings saved meanwhile by the panel or another command (the state is
   read again after the slow step). Listing MySQL databases gives up

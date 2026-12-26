@@ -625,7 +625,8 @@ same plan, every command in full, and if the file or the machine changed
 since, the new plan instead of running), shows an invalid file's error
 with its line, or offers **Create mullion.yml** with a preview. Linking a
 folder that has a `mullion.yml` offers to review it; it is never applied
-on its own.
+on its own (a Node site linked that way waits with its dev server paused
+until Apply, or until you open it).
 
 ## Terminal
 
