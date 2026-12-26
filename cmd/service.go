@@ -98,6 +98,8 @@ var stopCmd = &cobra.Command{
 		}
 		devserver.StopAll(a.Paths)
 		frankenphp.StopAll(a.Paths)
+		// Shares proxy to Caddy: they end with the stack.
+		a.StopAllShares()
 		agent.Stop(a.Paths)
 		// A whole-stack stop, same as MySQL above: this does NOT set the
 		// user's stopped flags, so a plain `mullion start` afterwards

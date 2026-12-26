@@ -164,6 +164,7 @@ var unlinkCmd = &cobra.Command{
 		}
 		devserver.Stop(a.Paths, name)
 		frankenphp.Stop(a.Paths, name)
+		_ = a.StopShare(name)
 		if err := a.Apply(); err != nil {
 			return err
 		}

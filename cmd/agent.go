@@ -20,6 +20,7 @@ import (
 	"pm/internal/devserver"
 	"pm/internal/dnsd"
 	"pm/internal/pmdir"
+	"pm/internal/share"
 	"pm/internal/sysproc"
 	"pm/internal/version"
 	"pm/internal/workers"
@@ -57,6 +58,10 @@ var agentCmd = &cobra.Command{
 				}
 				return a.SiteEnv(s)
 			})
+
+		// End shares whose gate died or whose time is over (and their
+		// orphaned cloudflared); cheap when nothing is shared.
+		go sweepShares()
 
 		var (
 			mu       sync.Mutex
@@ -242,6 +247,18 @@ setTimeout(tick, 2000);
 // agent). The zone is re-read from config every few seconds, so a TLD
 // change needs no restart. Bind failures are logged, never fatal: wake
 // on demand must keep working even if a DNS port is taken.
+// sweepShares runs share.Sweep now and every minute.
+func sweepShares() {
+	for {
+		if paths, err := pmdir.New(); err == nil {
+			for _, site := range share.Sweep(paths) {
+				fmt.Printf("share: ended the share of %s (its gate was gone or its time was over)\n", site)
+			}
+		}
+		time.Sleep(time.Minute)
+	}
+}
+
 func startWildcardDNS() {
 	a, err := app.New()
 	if err != nil || !a.State.Config.WildcardDNS {

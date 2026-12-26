@@ -170,6 +170,9 @@ func doUninstall(a *app.App, wantBackup bool) error {
 	_ = fcgi.StopAll(a.Paths)
 	devserver.StopAll(a.Paths)
 	frankenphp.StopAll(a.Paths)
+	// A share's gate may run from a mullion outside ~/.mullion, so the
+	// sweep below wouldn't find it; its cloudflared goes with it.
+	a.StopAllShares()
 	agent.Stop(a.Paths)
 	if v := a.State.Config.MySQL; v != "" && len(processesUnder(a.Paths.Home, pmdir.ExeName("mysqld"))) > 0 {
 		_ = mysql.Stop(a.Paths, v)

@@ -36,6 +36,8 @@ first names the site to rename.`,
 			devserver.Stop(a.Paths, site.Name)
 		}
 		onFranken, siteName := site.OnFranken(), site.Name
+		// The public link points at the old host: end the share.
+		_ = a.StopShare(siteName)
 		if err := a.State.RenameSite(oldName, newName); err != nil {
 			return err
 		}

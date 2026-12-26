@@ -725,6 +725,7 @@ func newMux(token string) *http.ServeMux {
 		// A FrankenPHP server runs on its own; Apply no longer knows the
 		// site, so stop it here.
 		frankenphp.Stop(a.Paths, name)
+		_ = a.StopShare(name)
 		return nil, a.Apply()
 	})
 	api("/api/node/install", func(a *app.App, r *http.Request) (any, error) {
@@ -770,6 +771,8 @@ func newMux(token string) *http.ServeMux {
 			devserver.Stop(a.Paths, site.Name)
 		}
 		oldName := site.Name
+		// Its public link points at the old host.
+		_ = a.StopShare(oldName)
 		if err := a.State.RenameSite(in.Name, in.NewName); err != nil {
 			return nil, err
 		}

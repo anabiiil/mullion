@@ -34,6 +34,11 @@ func (a *App) SetTLD(tld string) error {
 			return err
 		}
 	}
+	if t != a.State.Config.TLD {
+		// Every site's host changes: a share would keep proxying to the
+		// old one.
+		a.StopAllShares()
+	}
 	a.State.Config.TLD = t
 	return a.applyIfEnabled()
 }
