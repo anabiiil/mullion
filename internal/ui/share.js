@@ -106,6 +106,7 @@
   const infos = {};         // site -> /api/share/info answer (password, QR)
   const heroes = new Map(); // site -> the project header it is drawn in
   const revealed = {};      // site -> password shown
+  const slotSigs = new WeakMap(); // slot element -> the markup last drawn in it
 
   const shareOf = site => list.find(v => v.site === site) || null;
   const live = v => v && v.status === 'ready';
@@ -232,7 +233,9 @@
     else if (v && v.status === 'failed') html = failedCard(site, 'The share stopped: ' + (v.error || 'no reason given'));
     else if (failed[site]) html = failedCard(site, failed[site]);
     else if (ended[site]) html = endedCard(site, ended[site]);
-    if (slot.dataset.sig !== html) { slot.innerHTML = html; slot.dataset.sig = html; wire(site, slot); }
+    // The last drawn markup is kept here, not in the page: it holds the
+    // password.
+    if (slotSigs.get(slot) !== html) { slot.innerHTML = html; slotSigs.set(slot, html); wire(site, slot); }
     if (btn) {
       btn.classList.toggle('sh-on', live(v));
       btn.disabled = !!starting[site] || (v && v.status === 'starting');
@@ -303,7 +306,13 @@
     if (q('stop')) q('stop').onclick = () => stopShare(site);
     if (q('cancel')) q('cancel').onclick = () => cancelStart(site);
     if (q('again')) q('again').onclick = () => { delete failed[site]; delete ended[site]; paintHero(site); openDialog(site); };
-    if (q('dismiss')) q('dismiss').onclick = () => { delete failed[site]; delete ended[site]; paintHero(site); };
+    if (q('dismiss')) q('dismiss').onclick = () => {
+      const v = shareOf(site);
+      delete failed[site]; delete ended[site];
+      // A kept failure goes from the list too.
+      if (v && v.status === 'failed') { call('/api/share/stop', { site }).catch(() => {}).then(() => { listSig = ''; poll(); }); }
+      paintHero(site);
+    };
   }
 
   async function extend(site, minutes) {
@@ -397,9 +406,12 @@
         <div class="modal-actions"><button type="submit" class="primary">Close</button></div>`;
     } else {
       const warn = (info.warnings || []).map(w => `<div class="sh-warn">${ICON.warn}<span>${esc(w)}</span></div>`).join('');
+      const exposed = (info.exposed || []).length ? `<div class="sh-warn sh-exposed">${ICON.warn}<span>Everything in the site's web root is reachable through the link, including
+          ${info.exposed.map(f => `<code>${esc(f)}</code>`).join(' ')}. Names starting with a dot are refused by the share itself; move the others out of the web root.</span></div>
+        <label class="modal-check"><input type="checkbox" id="sh-expok"><span><span class="ct">Share these files too</span></span></label>` : '';
       card.innerHTML = `<h3 class="modal-title" id="sh-dlg-title">${ICON.share}Share ${esc(info.host)}</h3>
         <p class="modal-message">Anyone with the link <b>and</b> the password can open this site from the internet, through Cloudflare, until the time runs out.</p>
-        ${warn}
+        ${warn}${exposed}
         <fieldset class="sh-group"><legend>The link works for</legend>
           <div class="sh-seg" role="radiogroup">${DURATIONS.map(([m, label]) =>
             `<label><input type="radio" name="sh-dur" value="${m}" ${m === 60 ? 'checked' : ''}><span>${label}</span></label>`).join('')}</div>
@@ -418,8 +430,10 @@
           <ul class="sh-facts">
             <li>Cloudflare's quick tunnels carry up to 200 requests at a time and no Server-Sent Events.</li>
             <li>The app sees the visitor's address in the <code>Cf-Connecting-Ip</code> header — a hint for logs, not proof (local programs can send it too).</li>
+            <li>Cloudflare decrypts the traffic on its way through, so it can see the pages and the password.</li>
+            <li>Every file of the web root is shared, linked folders included — not only the pages you link to.</li>
             <li>The app's own logins and sessions still apply behind the password.</li>
-            <li>Links to ${esc(info.host)} are rewritten to the public address.</li>
+            <li>Links to ${esc(info.host)} are rewritten to the public address; its aliases aren't reachable through the link.</li>
             <li>The first share downloads cloudflared (about 20–55 MB) into Mullion's folder. Your own <code>~/.cloudflared</code> isn't touched.</li>
           </ul>
         </details>
@@ -468,9 +482,11 @@
         showErr('Confirm the open paths first: on this site they open more than the paths themselves.');
         return;
       }
+      const exp = card.querySelector('#sh-expok');
+      if (exp && !exp.checked) { showErr('Confirm the files listed above first, or move them out of the web root.'); exp.focus(); return; }
       const minutes = +card.querySelector('input[name="sh-dur"]:checked').value;
       close();
-      start(site, { site, minutes, password: pw, open, acceptRisk: !!(open.length && info.openPathRisk) });
+      start(site, { site, minutes, password: pw, open, acceptRisk: !!(open.length && info.openPathRisk), acceptExposed: !!exp });
     };
     requestAnimationFrame(() => {
       backdrop.classList.add('show');

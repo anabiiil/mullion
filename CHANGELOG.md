@@ -110,6 +110,14 @@ All notable changes to Mullion. Versions follow [semantic versioning](https://se
     cleans up any share whose process died within a minute.
   - The first share downloads `cloudflared` into `~/.mullion/cloudflared`
     (checked against its SHA-256); `~/.cloudflared` is never touched.
+  - Everything in the web root is shared. Paths with a name starting with
+    a dot (`.env`, `.git`) are refused, files usually kept private in the
+    web root (`*.sql`, `*.sqlite`, keys, backups) need a confirmation that
+    names them, and Mullion's own folder or your home folder can't be
+    shared. Cloudflare decrypts the traffic on its way through.
+  - Turning a shared site's HTTPS on or off, and the panel's and tray's
+    Stop, end its share; a second start of the same site is refused, and
+    Stop also cancels a share that is still starting.
 
 ### Fixed
 

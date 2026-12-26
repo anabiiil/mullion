@@ -647,9 +647,23 @@ Visitors see a small "Shared from Mullion" login page that doesn't name
 the site, type the password once, and then use the site normally. The
 site's own links (`https://shop.test/...`) are rewritten to the public
 address. The share ends at its time even if the laptop slept, and with
-**Stop**, `mullion share stop`, `mullion stop`, unlinking or renaming the
-site, changing the TLD, or uninstalling Mullion. It does not come back
-after a restart.
+**Stop** on its card, `mullion share stop`, the panel's or tray's Stop
+or `mullion stop`, unlinking or renaming the site, turning its HTTPS on
+or off, changing the TLD, or uninstalling Mullion. It does not come back
+after the computer restarts (`mullion restart` keeps it running).
+
+**Everything in the site's web root is shared**, not only the pages you
+link to: every file Caddy would serve you, linked folders included.
+Laravel sites serve `public/`, but a static site or a PHP site without
+`public/index.php` serves the project folder itself. The share refuses
+any path with a name starting with a dot (`.env`, `.git`) except
+`/.well-known/`, and before starting Mullion lists the files in the web
+root that are usually private (`.env`, `.git`, `*.sql`, `*.sqlite`,
+keys, backups) and asks you to confirm (`--accept-exposed-files`).
+Mullion's own folder and your home folder can't be shared, nor a web
+root with a top-level link into Mullion's folder; a link leading out of
+the project is pointed out. Cloudflare decrypts the traffic on its way
+through, so it can see the pages and the password.
 
 - **Webhooks:** list exact paths, or `/prefix/*`, that skip the password
   (`--open /stripe/webhook`). `/*` is refused. On WordPress, Drupal and
@@ -659,14 +673,22 @@ after a restart.
 - **Refused:** Mullion's own tools (phpMyAdmin, Adminer, phpRedisAdmin,
   mongo-express, pgAdmin): they are logged in to your databases.
 - **Warned first:** `APP_DEBUG=true` in `.env` (error pages would show
-  your code and configuration), and a running Vite dev server on a
-  Laravel site (`public/hot`), whose assets only load on this machine:
-  run `npm run build` and stop the dev server first.
+  your code and configuration), Symfony's `APP_ENV=dev` and WordPress's
+  `WP_DEBUG` display, a frontend site served by its dev server (which
+  hands out the source), and a running Vite dev server on a Laravel site
+  (`public/hot`), whose assets only load on this machine: run `npm run
+  build` and stop the dev server first.
 - **Limits:** Cloudflare's quick tunnels carry 200 requests at a time
   and no Server-Sent Events. The app sees the visitor's address in the
   `Cf-Connecting-Ip` header; any local program could send that header
   too, so use it for logs and rate limits, not as proof. The app's own
-  logins and sessions still apply behind the password.
+  logins and sessions still apply behind the password. Aliases
+  (`api.shop.test`) aren't reachable through the link, and links to them
+  aren't rewritten.
+- **Your own password:** `--password=VALUE` sits in the command line,
+  where your shell history and other users of the computer can read it
+  until the link is ready; `--password` alone asks for it without
+  showing it (or reads standard input).
 - The first share downloads `cloudflared` (about 20 to 55 MB, checked
   against its published SHA-256) into `~/.mullion/cloudflared`. Your own
   `~/.cloudflared` is never read or written. The password is kept, in a
@@ -968,7 +990,7 @@ website has the full help text.
 | `mullion unlink` / `links` / `rename [old] <new>` | Remove, list or rename sites |
 | `mullion up [--yes] [--dry-run] [--skip-setup] [--setup] [--name n]` | Set the project up as its `mullion.yml` says: prints the plan with every command in full, asks once, then applies it (see [The project file](#the-project-file-mullionyml)) |
 | `mullion init [--force]` | Write `mullion.yml` from the site linked to this folder |
-| `mullion share [site] [--for 1h] [--password …] [--open /path] [--accept-open-path-risk] [--no-qr]` | Share a site through a temporary, password-protected public link (see [Sharing a site](#sharing-a-site)) |
+| `mullion share [site] [--for 1h] [--password[=…]] [--open /path] [--accept-open-path-risk] [--accept-exposed-files] [--no-qr]` | Share a site through a temporary, password-protected public link (see [Sharing a site](#sharing-a-site)) |
 | `mullion share list` / `share extend [site] [--by 1h]` / `share stop [site] [--all]` | List shares, give one more time (24 hours from now at most), or end them |
 | `mullion secure` / `unsecure [name]` | HTTPS with a locally-trusted certificate / back to HTTP |
 | `mullion alias <site> add\|remove\|list [sub]` | Extra subdomains (`api.shop.test`), or `*` for all |

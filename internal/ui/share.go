@@ -60,6 +60,9 @@ type shareInfo struct {
 	Warnings []string `json:"warnings"`
 	// OpenPathRisk explains why open paths need confirming here.
 	OpenPathRisk string `json:"openPathRisk,omitempty"`
+	// Exposed names files in the web root usually kept private; sharing
+	// needs a confirmation that lists them.
+	Exposed []string `json:"exposed,omitempty"`
 	// Password is a fresh suggestion for the dialog.
 	Password   string         `json:"password,omitempty"`
 	MaxMinutes int            `json:"maxMinutes"`
@@ -102,6 +105,7 @@ func registerShare(api apiRegistrar, mux *http.ServeMux) {
 		if w := shareOps.warnings(a, s.Name); w != nil {
 			out.Warnings = w
 		}
+		out.Exposed = a.ExposedFiles(s.Name)
 		out.Password = app.GenerateSharePassword()
 		if v, ok := shareOps.of(a, s.Name); ok {
 			out.Share = &v
@@ -127,6 +131,7 @@ func registerShare(api apiRegistrar, mux *http.ServeMux) {
 			Password   string   `json:"password"`
 			Open       []string `json:"open"`
 			AcceptRisk bool     `json:"acceptRisk"`
+			AcceptExp  bool     `json:"acceptExposed"`
 		}
 		if err := decodeBody(r, &in); err != nil {
 			return nil, err
@@ -154,7 +159,7 @@ func registerShare(api apiRegistrar, mux *http.ServeMux) {
 		id := startCancellable(func(ctx context.Context, setStatus func(string), _ func([]byte)) (any, error) {
 			a.Progress = setStatus
 			v, err := shareOps.start(ctx, a, app.ShareInput{Site: site, Duration: time.Duration(in.Minutes) * time.Minute,
-				Password: in.Password, Open: in.Open, AcceptOpenPathRisk: in.AcceptRisk})
+				Password: in.Password, Open: in.Open, AcceptOpenPathRisk: in.AcceptRisk, AcceptExposedFiles: in.AcceptExp})
 			if err != nil {
 				return nil, err
 			}

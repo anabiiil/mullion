@@ -177,3 +177,26 @@ func TestShareAssetsServed(t *testing.T) {
 		res.Body.Close()
 	}
 }
+
+// I1: info names what the web root would hand out, and start passes the
+// confirmation on.
+func TestShareInfoNamesExposedFiles(t *testing.T) {
+	srv, f := shareSandboxPanel(t)
+	a, _ := app.New()
+	dir := a.State.FindSite("shop").Path
+	os.WriteFile(filepath.Join(dir, "db.sqlite"), []byte("x"), 0o600)
+	var info shareInfo
+	postJSON(t, srv, "/api/share/info", map[string]string{"site": "shop"}, &info)
+	got := strings.Join(info.Exposed, " ")
+	if !strings.Contains(got, ".env") || !strings.Contains(got, "db.sqlite") {
+		t.Fatalf("exposed = %q", got)
+	}
+	var job struct{ Job string }
+	postJSON(t, srv, "/api/share/start", map[string]any{"site": "shop", "minutes": 30, "acceptExposed": true}, &job)
+	for i := 0; i < 100 && len(f.started) == 0; i++ {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if len(f.started) != 1 || !f.started[0].AcceptExposedFiles {
+		t.Fatalf("started = %+v", f.started)
+	}
+}
