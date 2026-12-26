@@ -217,3 +217,20 @@ func TestWorkerTemplatesSymfonyAndNode(t *testing.T) {
 		t.Errorf("node suggestions = %v", cmds)
 	}
 }
+
+// A panel edit (which knows nothing of the project file) keeps the mark
+// of a worker that came from mullion.yml.
+func TestUpdateWorkerKeepsFromFile(t *testing.T) {
+	a := workersSandboxApp(t)
+	a.State.AddSite(config.Site{Name: "shop", Path: t.TempDir(), Workers: []config.Worker{
+		{ID: "queue-1", Name: "Queue", Kind: "queue", Command: "php artisan queue:work", FromFile: true}}})
+	if err := a.State.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.UpdateWorker("shop", config.Worker{ID: "queue-1", Name: "Queue 2", Kind: "queue", Command: "php artisan queue:work"}); err != nil {
+		t.Fatal(err)
+	}
+	if w := a.State.FindSite("shop").Workers[0]; !w.FromFile || w.Name != "Queue 2" {
+		t.Errorf("worker = %+v", w)
+	}
+}

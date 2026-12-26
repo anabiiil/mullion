@@ -233,8 +233,8 @@ func (a *App) AddWorker(siteName string, w config.Worker) (config.Worker, error)
 	return w, nil
 }
 
-// UpdateWorker changes a worker's name, kind, command or AutoStart (ID
-// and Paused are kept). A running worker is restarted when its command
+// UpdateWorker changes a worker's name, kind, command or AutoStart (ID,
+// Paused and the mullion.yml mark are kept). A running worker is restarted when its command
 // changed.
 func (a *App) UpdateWorker(siteName string, w config.Worker) error {
 	site, err := a.siteOrErr(siteName)
@@ -250,6 +250,7 @@ func (a *App) UpdateWorker(siteName string, w config.Worker) error {
 	}
 	old := site.Workers[i]
 	w.Paused = old.Paused
+	w.FromFile = old.FromFile
 	site.Workers[i] = w
 	if err := a.State.Save(); err != nil {
 		return err

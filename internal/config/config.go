@@ -205,6 +205,10 @@ type Site struct {
 	// Franken is the site's FrankenPHP server (set while Server is
 	// "frankenphp").
 	Franken *Franken `json:"franken,omitempty"`
+	// SetupHash is the hash of the mullion.yml setup command list the
+	// user approved and `mullion up` ran to the end
+	// (projectfile.File.CommandsHash); the same list is not run again.
+	SetupHash string `json:"setupHash,omitempty"`
 }
 
 // Franken configures a site's own FrankenPHP server.
@@ -326,6 +330,10 @@ type Worker struct {
 	AutoStart bool `json:"autoStart,omitempty"`
 	// Paused records a deliberate stop, like DevPaused.
 	Paused bool `json:"paused,omitempty"`
+	// FromFile marks a worker that came from the project's mullion.yml:
+	// `mullion up` updates it and removes it when it leaves the file.
+	// Workers added by hand are never touched by up.
+	FromFile bool `json:"fromFile,omitempty"`
 }
 
 // IsPHP reports whether the site is served through php_fastcgi.
