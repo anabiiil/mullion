@@ -26,8 +26,8 @@ var secureCmd = &cobra.Command{
 			fmt.Printf("https://%s is already secured\n", a.State.Host(*site))
 			return nil
 		}
-		site.Secure = true
-		if err := a.Apply(); err != nil {
+		// A share of the site ends: its link would keep the old scheme.
+		if _, err := a.SetSiteSecure(site.Name, true); err != nil {
 			return err
 		}
 		// Make sure Caddy's local root CA is in the system trust store so
@@ -55,8 +55,7 @@ var unsecureCmd = &cobra.Command{
 		if site == nil {
 			return fmt.Errorf("no site named %q", name)
 		}
-		site.Secure = false
-		if err := a.Apply(); err != nil {
+		if _, err := a.SetSiteSecure(site.Name, false); err != nil {
 			return err
 		}
 		fmt.Printf("Now serving http://%s\n", a.State.Host(*site))

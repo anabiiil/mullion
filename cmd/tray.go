@@ -68,6 +68,8 @@ func stopServices() {
 	if err != nil {
 		return
 	}
+	// Public links end first: they would come back with the services.
+	a.StopAllShares()
 	_ = caddy.Stop(a.Paths)
 	_ = fcgi.StopAll(a.Paths)
 	if v := a.State.Config.MySQL; v != "" {

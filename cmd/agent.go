@@ -261,23 +261,30 @@ setTimeout(tick, 2000);
 </script>
 </body></html>`
 
-// startWildcardDNS runs the *.<tld> DNS server inside the agent when
-// wildcard DNS is on (read once at startup — toggling it restarts the
-// agent). The zone is re-read from config every few seconds, so a TLD
-// change needs no restart. Bind failures are logged, never fatal: wake
-// on demand must keep working even if a DNS port is taken.
-// sweepShares runs share.Sweep now and every minute.
+// sweepShares runs sweepOnce now (so a share whose gate died with the
+// computer, and its password, are gone as soon as the agent starts) and
+// every minute after.
 func sweepShares() {
 	for {
 		if paths, err := pmdir.New(); err == nil {
-			for _, site := range share.Sweep(paths) {
-				fmt.Printf("share: ended the share of %s (its gate was gone or its time was over)\n", site)
-			}
+			sweepOnce(paths)
 		}
 		time.Sleep(time.Minute)
 	}
 }
 
+// sweepOnce ends the shares whose gate is gone or whose time is over.
+func sweepOnce(paths pmdir.Paths) {
+	for _, site := range share.Sweep(paths) {
+		fmt.Printf("share: ended the share of %s (its gate was gone or its time was over)\n", site)
+	}
+}
+
+// startWildcardDNS runs the *.<tld> DNS server inside the agent when
+// wildcard DNS is on (read once at startup — toggling it restarts the
+// agent). The zone is re-read from config every few seconds, so a TLD
+// change needs no restart. Bind failures are logged, never fatal: wake
+// on demand must keep working even if a DNS port is taken.
 func startWildcardDNS() {
 	a, err := app.New()
 	if err != nil || !a.State.Config.WildcardDNS {

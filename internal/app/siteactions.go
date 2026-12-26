@@ -20,6 +20,9 @@ func (a *App) UnlinkSite(name string) error {
 		return fmt.Errorf("no site named %q", name)
 	}
 	name = site.Name
+	if err := a.CheckNotSettingUp(name, "unlink it"); err != nil {
+		return err
+	}
 	if !a.State.RemoveSite(name) {
 		return fmt.Errorf("no site named %q", name)
 	}
@@ -38,6 +41,9 @@ func (a *App) RenameSite(oldName, newName string) (config.Site, error) {
 		return config.Site{}, fmt.Errorf("no site named %q", oldName)
 	}
 	old := site.Name
+	if err := a.CheckNotSettingUp(old, "rename it"); err != nil {
+		return config.Site{}, err
+	}
 	_ = a.StopShare(old)
 	if site.Kind == "node" {
 		devserver.Stop(a.Paths, old)

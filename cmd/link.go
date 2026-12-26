@@ -11,7 +11,6 @@ import (
 	"pm/internal/app"
 	"pm/internal/config"
 	"pm/internal/devserver"
-	"pm/internal/frankenphp"
 	"pm/internal/nodever"
 )
 
@@ -163,13 +162,8 @@ var unlinkCmd = &cobra.Command{
 		if err := a.CheckNotSettingUp(name, "unlink it"); err != nil {
 			return err
 		}
-		if !a.State.RemoveSite(name) {
-			return fmt.Errorf("no site named %q", name)
-		}
-		devserver.Stop(a.Paths, name)
-		frankenphp.Stop(a.Paths, name)
-		_ = a.StopShare(name)
-		if err := a.Apply(); err != nil {
+		// Its share, dev server and FrankenPHP server end with it.
+		if err := a.UnlinkSite(name); err != nil {
 			return err
 		}
 		fmt.Println("Unlinked", name)

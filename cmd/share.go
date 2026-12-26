@@ -1,9 +1,11 @@
 package cmd
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strings"
@@ -16,6 +18,7 @@ import (
 	"pm/internal/qrcode"
 	"pm/internal/share"
 	"pm/internal/term"
+	"pm/internal/tty"
 )
 
 var (
@@ -26,19 +29,37 @@ var (
 	shareNoQR       bool
 	shareExtendBy   time.Duration
 	shareStopAll    bool
+	shareAcceptExp  bool
+	shareSite       string
 )
 
 const shareHelp = `Publishes one linked site through a temporary public link (a Cloudflare
 quick tunnel, no account needed), behind a password, for a limited time
 (1 hour by default, 24 hours at most). The site becomes reachable
-from the internet through Cloudflare while the share runs; it ends by
-itself at its end time, with ` + "`mullion share stop`" + `, ` + "`mullion stop`" + `, or when the
-site is unlinked or renamed.
+from the internet through Cloudflare while the share runs. It ends by
+itself at its end time; with ` + "`mullion share stop`" + `, ` + "`mullion stop`" + ` or the
+panel's Stop; when the site is unlinked or renamed, or HTTPS is turned
+on or off for it; when the TLD changes; and with uninstall. It does not
+come back after the computer restarts (` + "`mullion restart`" + ` keeps it).
 
 Visitors first see a small login page ("Shared from Mullion") and type
 the password; a cookie keeps them in afterwards. The password is
-generated (16 characters) unless you give one with --password (8 or
-more; it then also lands in your shell history).
+generated (16 characters) unless you choose one (8 or more):
+  --password=VALUE  puts it in the command line, where your shell history
+                    and other users of this computer (ps) can read it
+                    until the link is ready;
+  --password        (or --password -) asks for it without showing it,
+                    or reads the first line of standard input when that
+                    isn't a terminal: the safer way.
+
+Everything in the site's web root is shared: every file Caddy would
+serve to you, linked folders included, not only the pages you link to.
+Files whose names start with a dot (.env, .git) are refused by the share
+itself, except /.well-known/. When the web root holds files usually kept
+private (.env, .git, *.sql, *.sqlite, keys, backups), Mullion names them
+and asks you to confirm with --accept-exposed-files; better, move them
+out of the web root. Mullion's own folder and your home folder can't be
+shared at all, nor Mullion's tool sites (phpMyAdmin and the others).
 
 --open lets an exact path, or a "/prefix/*", through without the
 password, for webhooks (Stripe can't type one). "/*" is refused. On
@@ -47,6 +68,8 @@ an open path opens every public page; Mullion asks you to confirm that
 with --accept-open-path-risk.
 
 Good to know:
+  - Cloudflare decrypts the traffic on its way through, so it can see
+    the pages and the password. Don't share what Cloudflare mustn't see.
   - Cloudflare's quick tunnels allow 200 requests at a time and don't
     carry Server-Sent Events.
   - The app sees the visitor's address in the Cf-Connecting-Ip header.
@@ -54,7 +77,9 @@ Good to know:
     for logs and rate limits, not proof of identity.
   - The app's own logins and sessions still apply behind the password.
   - The site's links to https://<site>.<tld> are rewritten to the public
-    address on the way out.
+    address on the way out. Aliases (api.<site>.<tld>) are not reachable
+    through the link, and links to them are not rewritten.
+  - A site named list, stop or extend is named with --site.
   - The first share downloads cloudflared (about 20-55 MB) into
     ~/.mullion/cloudflared. Your own ~/.cloudflared is never read or
     written.`
@@ -66,9 +91,18 @@ var shareCmd = &cobra.Command{
 	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		a := mustApp()
+		if shareSite != "" {
+			args = []string{shareSite}
+		}
 		name, err := siteNameFromArgOrCwd(a, args)
 		if err != nil {
 			return err
+		}
+		password := sharePassword
+		if password == "-" {
+			if password, err = readSharePassword(os.Stdin); err != nil {
+				return err
+			}
 		}
 		if a.IsToolSite(name) {
 			return fmt.Errorf("%s: %w", name, app.ErrToolSite)
@@ -87,12 +121,16 @@ var shareCmd = &cobra.Command{
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
 		a.Progress = func(s string) { fmt.Println("  " + s) }
-		v, err := a.StartShare(ctx, app.ShareInput{Site: name, Duration: shareFor, Password: sharePassword,
-			Open: shareOpen, AcceptOpenPathRisk: shareAcceptRisk})
+		v, err := a.StartShare(ctx, app.ShareInput{Site: name, Duration: shareFor, Password: password,
+			Open: shareOpen, AcceptOpenPathRisk: shareAcceptRisk, AcceptExposedFiles: shareAcceptExp})
 		var risk *app.OpenPathRiskError
+		var exposed *app.ExposedFilesError
 		switch {
 		case errors.As(err, &risk):
 			return fmt.Errorf("%s\nPass --accept-open-path-risk to share with these open paths anyway, or leave out --open", risk.Reason)
+		case errors.As(err, &exposed):
+			return fmt.Errorf("everything in %s is reachable through the link, including:\n  %s\nMove these out of the web root, or pass --accept-exposed-files to share anyway (names starting with a dot are refused by the share itself)",
+				exposed.Root, strings.Join(exposed.Files, "\n  "))
 		case errors.Is(err, context.Canceled):
 			return errors.New("cancelled; nothing is shared")
 		case err != nil:
@@ -214,6 +252,26 @@ var shareExtendCmd = &cobra.Command{
 	},
 }
 
+// readSharePassword asks for the password without echoing it, or reads
+// the first line of r when it isn't a terminal.
+func readSharePassword(r *os.File) (string, error) {
+	interactive := tty.IsTerminal(r)
+	if interactive {
+		fmt.Print("Password for visitors (8 characters or more): ")
+		setEcho(false)
+		defer func() { setEcho(true); fmt.Println() }()
+	}
+	line, err := bufio.NewReader(r).ReadString('\n')
+	line = strings.TrimRight(line, "\r\n")
+	if line == "" {
+		if err != nil && err != io.EOF {
+			return "", err
+		}
+		return "", errors.New("no password given on standard input")
+	}
+	return line, nil
+}
+
 // shareSiteName is the named site, or the current directory's, or the
 // only shared one.
 func shareSiteName(a *app.App, args []string) (string, error) {
@@ -241,7 +299,10 @@ var shareServeCmd = &cobra.Command{
 
 func init() {
 	shareCmd.Flags().DurationVar(&shareFor, "for", time.Hour, "how long the link works (30m, 1h, 4h, 8h… at most 24h)")
-	shareCmd.Flags().StringVar(&sharePassword, "password", "", "the visitors' password (8+ characters; generated when left out)")
+	shareCmd.Flags().StringVar(&sharePassword, "password", "", "the visitors' password (8+ characters; generated when left out); without a value or as -, it is asked for or read from standard input")
+	shareCmd.Flags().Lookup("password").NoOptDefVal = "-"
+	shareCmd.Flags().BoolVar(&shareAcceptExp, "accept-exposed-files", false, "share although the web root holds files usually kept private (.env, .git, *.sql, keys, backups)")
+	shareCmd.Flags().StringVar(&shareSite, "site", "", "the site to share (for a site named list, stop or extend)")
 	shareCmd.Flags().StringArrayVar(&shareOpen, "open", nil, "a path (or /prefix/*) that skips the password, for webhooks; repeatable")
 	shareCmd.Flags().BoolVar(&shareAcceptRisk, "accept-open-path-risk", false, "share with open paths on a site that routes by query string (WordPress, Drupal, Yii)")
 	shareCmd.Flags().BoolVar(&shareNoQR, "no-qr", false, "don't draw the QR code of the link")

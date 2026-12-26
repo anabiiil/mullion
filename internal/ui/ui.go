@@ -30,7 +30,6 @@ import (
 	"pm/internal/detect"
 	"pm/internal/devserver"
 	"pm/internal/fcgi"
-	"pm/internal/frankenphp"
 	"pm/internal/gitops"
 	"pm/internal/heidisql"
 	"pm/internal/mongodb"
@@ -363,6 +362,8 @@ func newMux(token string) *http.ServeMux {
 		return nil, caddy.Start(a.Paths)
 	})
 	api("/api/stop", func(a *app.App, r *http.Request) (any, error) {
+		// Public links end first: they would come back with the services.
+		a.StopAllShares()
 		if err := caddy.Stop(a.Paths); err != nil {
 			return nil, err
 		}
@@ -696,12 +697,8 @@ func newMux(token string) *http.ServeMux {
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			return nil, err
 		}
-		site := a.State.FindSite(in.Name)
-		if site == nil {
-			return nil, fmt.Errorf("no site named %q", in.Name)
-		}
-		site.Secure = in.Secure
-		if err := a.Apply(); err != nil {
+		// A share of the site ends: its link would keep the old scheme.
+		if _, err := a.SetSiteSecure(in.Name, in.Secure); err != nil {
 			return nil, err
 		}
 		if in.Secure {
@@ -716,22 +713,9 @@ func newMux(token string) *http.ServeMux {
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			return nil, err
 		}
-		site := a.State.FindSite(in.Name)
-		if site == nil {
-			return nil, fmt.Errorf("no site named %q", in.Name)
-		}
-		name := site.Name
-		if err := a.CheckNotSettingUp(name, "unlink it"); err != nil {
-			return nil, err
-		}
-		if !a.State.RemoveSite(name) {
-			return nil, fmt.Errorf("no site named %q", in.Name)
-		}
-		// A FrankenPHP server runs on its own; Apply no longer knows the
-		// site, so stop it here.
-		frankenphp.Stop(a.Paths, name)
-		_ = a.StopShare(name)
-		return nil, a.Apply()
+		// Its share and its own servers (FrankenPHP runs on its own)
+		// end with it.
+		return nil, a.UnlinkSite(in.Name)
 	})
 	api("/api/node/install", func(a *app.App, r *http.Request) (any, error) {
 		var in struct{ Version string }
@@ -766,29 +750,10 @@ func newMux(token string) *http.ServeMux {
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			return nil, err
 		}
-		site := a.State.FindSite(in.Name)
-		if site == nil {
-			return nil, fmt.Errorf("no site named %q", in.Name)
-		}
-		if err := a.CheckNotSettingUp(site.Name, "rename it"); err != nil {
-			return nil, err
-		}
-		// The dev server's pid/log files are keyed by name — stop it
-		// under the old name; Apply restarts it under the new one.
-		if site.Kind == "node" {
-			devserver.Stop(a.Paths, site.Name)
-		}
-		oldName := site.Name
-		// Its public link points at the old host.
-		_ = a.StopShare(oldName)
-		if err := a.State.RenameSite(in.Name, in.NewName); err != nil {
-			return nil, err
-		}
-		// Same for a FrankenPHP server: its pid/log files are keyed by
-		// name, and the old process still holds the port Apply hands the
-		// renamed site's new server.
-		frankenphp.Stop(a.Paths, oldName)
-		return nil, a.Apply()
+		// Its share ends; the dev and FrankenPHP servers, keyed by name,
+		// come back under the new one.
+		_, err := a.RenameSite(in.Name, in.NewName)
+		return nil, err
 	})
 	api("/api/sites/mode", func(a *app.App, r *http.Request) (any, error) {
 		var in struct{ Name, Mode string }
